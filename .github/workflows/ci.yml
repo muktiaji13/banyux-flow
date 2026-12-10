@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install GTK4 & Xvfb build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev pkg-config xvfb python3 nodejs sqlite3
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Core & Compiler Tests
+        run: cargo test -p flow-core -p flow-compiler
+      - name: Build Release Binary & Debian Package
+        run: |
+          cargo build --release -p banyux-flow
+          chmod +x scripts/*.sh
+          ./scripts/build-deb.sh

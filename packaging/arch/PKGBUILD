@@ -1,0 +1,37 @@
+# Maintainer: Mukutist <banyux-dev@mukutist.my.id>
+pkgname=banyux-flow
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Linux visual workflow automation platform powered by MukutistSh"
+arch=('x86_64' 'aarch64')
+url="https://github.com/muktiaji13/banyux-flow"
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'glib2' 'cairo' 'python')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'mukutistsh: Primary polyglot workflow execution runtime'
+  'libnotify: Desktop notifications via notify-send'
+  'nodejs: Polyglot @node script block execution'
+  'sqlite: Polyglot @sql block execution'
+)
+source=()
+sha256sums=()
+
+build() {
+  cd "${startdir}/../.."
+  CARGO_TARGET_DIR=target cargo build --release --locked -p banyux-flow
+}
+
+check() {
+  cd "${startdir}/../.."
+  CARGO_TARGET_DIR=target cargo test -p flow-core -p flow-compiler --locked
+}
+
+package() {
+  cd "${startdir}/../.."
+  PREFIX="${pkgdir}/usr" ALLOW_SYSTEM_PREFIX=1 bash scripts/install.sh
+  sed -i \
+    -e "s|${pkgdir}/usr/bin/banyux-flow|/usr/bin/banyux-flow|g" \
+    "${pkgdir}/usr/share/applications/org.banyux.Flow.desktop"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

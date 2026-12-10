@@ -1,0 +1,21 @@
+[package]
+name = "banyux-flow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "banyux-flow"
+path = "src/main.rs"
+
+[dependencies]
+flow-core = { path = "../../crates/flow-core" }
+flow-compiler = { path = "../../crates/flow-compiler" }
+flow-runtime = { path = "../../crates/flow-runtime" }
+flow-ui = { path = "../../crates/flow-ui" }
+gtk4.workspace = true
+gio.workspace = true
+glib.workspace = true
+libc.workspace = true
+serde_json.workspace = true

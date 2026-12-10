@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "id": "wf_example_system_check",
+  "name": "System Check",
+  "workflow_version": "0.1.0",
+  "description": "Checks root disk free percentage and available RAM, compares thresholds, and notifies the user.",
+  "category_group": "System & Maintenance",
+  "enabled": true,
+  "nodes": [
+    {
+      "id": "t_sched",
+      "type_id": "trigger.schedule",
+      "name": "Schedule Check",
+      "params": {
+        "daily_hhmm": "09:00",
+        "interval_secs": 300.0,
+        "mode": "interval_seconds"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_disk",
+      "type_id": "system.disk_space",
+      "name": "Check Disk Space",
+      "params": {
+        "mount_path": "/"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_mem",
+      "type_id": "system.memory",
+      "name": "Check Available Memory",
+      "params": {},
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_cmp_disk",
+      "type_id": "logic.compare",
+      "name": "Disk Free >= 10%",
+      "params": {
+        "b_fallback": "10",
+        "op": "gte"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_cmp_mem",
+      "type_id": "logic.compare",
+      "name": "RAM Free >= 5%",
+      "params": {
+        "b_fallback": "5",
+        "op": "gte"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_and",
+      "type_id": "logic.and",
+      "name": "Both Healthy",
+      "params": {},
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_if",
+      "type_id": "logic.if",
+      "name": "Threshold Gate",
+      "params": {
+        "expected": "",
+        "operator": "truthy"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_ok",
+      "type_id": "notify.desktop",
+      "name": "Healthy Notification",
+      "params": {
+        "body": "Disk and RAM thresholds are healthy.",
+        "title": "BANYUX System Check OK"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_warn",
+      "type_id": "notify.desktop",
+      "name": "Low Resource Alert",
+      "params": {
+        "body": "Disk or RAM free space fell below threshold!",
+        "title": "BANYUX Resource Warning"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from_node": "t_sched",
+      "from_port": "trigger",
+      "to_node": "n_disk",
+      "to_port": "in"
+    },
+    {
+      "id": "c2",
+      "from_node": "t_sched",
+      "from_port": "trigger",
+      "to_node": "n_mem",
+      "to_port": "in"
+    },
+    {
+      "id": "c3",
+      "from_node": "n_disk",
+      "from_port": "free_pct",
+      "to_node": "n_cmp_disk",
+      "to_port": "a"
+    },
+    {
+      "id": "c4",
+      "from_node": "n_mem",
+      "from_port": "avail_pct",
+      "to_node": "n_cmp_mem",
+      "to_port": "a"
+    },
+    {
+      "id": "c5",
+      "from_node": "n_cmp_disk",
+      "from_port": "result",
+      "to_node": "n_and",
+      "to_port": "a"
+    },
+    {
+      "id": "c6",
+      "from_node": "n_cmp_mem",
+      "from_port": "result",
+      "to_node": "n_and",
+      "to_port": "b"
+    },
+    {
+      "id": "c7",
+      "from_node": "n_and",
+      "from_port": "result",
+      "to_node": "n_if",
+      "to_port": "value"
+    },
+    {
+      "id": "c8",
+      "from_node": "n_if",
+      "from_port": "true_out",
+      "to_node": "n_ok",
+      "to_port": "message"
+    },
+    {
+      "id": "c9",
+      "from_node": "n_if",
+      "from_port": "false_out",
+      "to_node": "n_warn",
+      "to_port": "message"
+    }
+  ],
+  "variables": {},
+  "settings": {
+    "timeout_secs": 120,
+    "per_node_timeout_secs": 60,
+    "max_loop_iterations": 1000,
+    "max_concurrency": 2,
+    "allow_background_execution": false,
+    "redact_secrets": true
+  },
+  "layout": {
+    "positions": {
+      "n_and": {
+        "x": 768.0,
+        "y": 160.0
+      },
+      "n_cmp_disk": {
+        "x": 528.0,
+        "y": 80.0
+      },
+      "n_cmp_mem": {
+        "x": 528.0,
+        "y": 240.0
+      },
+      "n_disk": {
+        "x": 288.0,
+        "y": 80.0
+      },
+      "n_if": {
+        "x": 992.0,
+        "y": 160.0
+      },
+      "n_mem": {
+        "x": 288.0,
+        "y": 240.0
+      },
+      "n_ok": {
+        "x": 1232.0,
+        "y": 80.0
+      },
+      "n_warn": {
+        "x": 1232.0,
+        "y": 256.0
+      },
+      "t_sched": {
+        "x": 48.0,
+        "y": 160.0
+      }
+    },
+    "groups": [
+      {
+        "id": "grp_probes",
+        "title": "Resource Probes",
+        "x": 264.0,
+        "y": 44.0,
+        "width": 488.0,
+        "height": 320.0,
+        "color_hex": "#1E3A8A"
+      }
+    ],
+    "pan_x": 0.0,
+    "pan_y": 0.0,
+    "zoom": 1.0,
+    "snap_to_grid": true
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "name": "text_stats",
+  "version": "0.1.0",
+  "flow_api_version": "1.0",
+  "description": "Sample BANYUX Flow external JSON-stdio plugin for word, line, and character analysis.",
+  "executable": "text_stats.py",
+  "permissions": ["read_input"],
+  "dependencies": ["python3"],
+  "nodes": [
+    {
+      "type_id": "plugin.text_stats.analyze",
+      "display_name": "Text Stats Analyzer",
+      "description": "Counts lines, words, and characters from input text.",
+      "documentation": "Sample external process plugin receiving JSON on stdin and returning structured metrics on stdout.",
+      "inputs": [
+        {
+          "name": "trigger",
+          "label": "Trigger",
+          "data_type": "trigger",
+          "required": false,
+          "is_error_port": false
+        },
+        {
+          "name": "text",
+          "label": "Text",
+          "data_type": "string",
+          "required": false,
+          "is_error_port": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stats",
+          "label": "Stats",
+          "data_type": "object",
+          "required": false,
+          "is_error_port": false
+        },
+        {
+          "name": "words",
+          "label": "Word Count",
+          "data_type": "number",
+          "required": false,
+          "is_error_port": false
+        }
+      ],
+      "params": [
+        {
+          "key": "fallback_text",
+          "label": "Fallback Text",
+          "description": "Used when no upstream string is connected.",
+          "kind": { "type": "text" },
+          "default_value": "BANYUX Flow runs on MukutistSh",
+          "required": false
+        }
+      ]
+    }
+  ]
+}

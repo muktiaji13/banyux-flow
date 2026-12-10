@@ -1,0 +1,6 @@
+/target/
+/dist/
+/n8n/
+*.swp
+*.swo
+.DS_Store

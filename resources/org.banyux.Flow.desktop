@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BANYUX Flow
+GenericName=Visual Workflow Automation
+Comment=Build, debug, and automate local Linux workflows powered by MukutistSh
+Exec=banyux-flow %f
+TryExec=banyux-flow
+Icon=org.banyux.Flow
+Terminal=false
+Categories=Utility;Development;System;
+Keywords=workflow;automation;nodes;flow;mukutistsh;banyux;script;
+MimeType=application/x-banyux-flow;
+StartupNotify=true
+StartupWMClass=org.banyux.Flow

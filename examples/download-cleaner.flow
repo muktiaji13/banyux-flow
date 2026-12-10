@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "id": "wf_example_download_cleaner",
+  "name": "Download Folder Cleaner",
+  "workflow_version": "0.1.0",
+  "description": "Scans a downloads directory on schedule, filters document/archive files, organizes them into a category folder, and writes an audit report.",
+  "category_group": "File Automation",
+  "enabled": true,
+  "nodes": [
+    {
+      "id": "t_sched",
+      "type_id": "trigger.schedule",
+      "name": "Hourly Schedule",
+      "params": {
+        "daily_hhmm": "09:00",
+        "interval_secs": 300.0,
+        "mode": "interval_seconds"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_list",
+      "type_id": "file.list_dir",
+      "name": "List Downloads",
+      "params": {
+        "directory": "/tmp/banyux-flow-downloads",
+        "files_only": true,
+        "include_hidden": false
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_filter",
+      "type_id": "file.filter",
+      "name": "Filter Documents & Archives",
+      "params": {
+        "extensions": "pdf,txt,md,zip,csv",
+        "min_bytes": 0.0
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_mkdir",
+      "type_id": "file.mkdir",
+      "name": "Create Organized Folder",
+      "params": {
+        "path": "/tmp/banyux-flow-downloads/Organized"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_move",
+      "type_id": "file.move",
+      "name": "Move Matched Files",
+      "params": {
+        "destination": "/tmp/banyux-flow-downloads/Organized",
+        "overwrite": true,
+        "source": ""
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_report",
+      "type_id": "notify.save_report",
+      "name": "Save Cleanup Report",
+      "params": {
+        "format": "json",
+        "output_path": "/tmp/banyux-flow-cleanup-report.json"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from_node": "t_sched",
+      "from_port": "trigger",
+      "to_node": "n_list",
+      "to_port": "in"
+    },
+    {
+      "id": "c2",
+      "from_node": "n_list",
+      "from_port": "files",
+      "to_node": "n_filter",
+      "to_port": "files"
+    },
+    {
+      "id": "c3",
+      "from_node": "t_sched",
+      "from_port": "trigger",
+      "to_node": "n_mkdir",
+      "to_port": "in"
+    },
+    {
+      "id": "c4",
+      "from_node": "n_filter",
+      "from_port": "matched",
+      "to_node": "n_move",
+      "to_port": "file"
+    },
+    {
+      "id": "c5",
+      "from_node": "n_mkdir",
+      "from_port": "dir",
+      "to_node": "n_move",
+      "to_port": "dest"
+    },
+    {
+      "id": "c6",
+      "from_node": "n_move",
+      "from_port": "moved",
+      "to_node": "n_report",
+      "to_port": "data"
+    }
+  ],
+  "variables": {},
+  "settings": {
+    "timeout_secs": 120,
+    "per_node_timeout_secs": 60,
+    "max_loop_iterations": 1000,
+    "max_concurrency": 2,
+    "allow_background_execution": false,
+    "redact_secrets": true
+  },
+  "layout": {
+    "positions": {
+      "n_filter": {
+        "x": 528.0,
+        "y": 96.0
+      },
+      "n_list": {
+        "x": 288.0,
+        "y": 96.0
+      },
+      "n_mkdir": {
+        "x": 288.0,
+        "y": 256.0
+      },
+      "n_move": {
+        "x": 784.0,
+        "y": 160.0
+      },
+      "n_report": {
+        "x": 1040.0,
+        "y": 160.0
+      },
+      "t_sched": {
+        "x": 48.0,
+        "y": 144.0
+      }
+    },
+    "groups": [],
+    "pan_x": 0.0,
+    "pan_y": 0.0,
+    "zoom": 1.0,
+    "snap_to_grid": true
+  }
+}

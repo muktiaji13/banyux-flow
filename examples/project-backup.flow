@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "id": "wf_example_project_backup",
+  "name": "Project Backup",
+  "workflow_version": "0.1.0",
+  "description": "Archives a project folder using MukutistSh compress, computes SHA-256 digest, copies to backup vault, verifies existence, and notifies.",
+  "category_group": "Developer & Backup",
+  "enabled": true,
+  "nodes": [
+    {
+      "id": "t_manual",
+      "type_id": "trigger.manual",
+      "name": "Manual Run",
+      "params": {
+        "payload_json": "{}"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_mkdir",
+      "type_id": "file.mkdir",
+      "name": "Ensure Backup Vault",
+      "params": {
+        "path": "/tmp/banyux-flow-backups"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_arch",
+      "type_id": "file.archive",
+      "name": "Archive Project (.zip)",
+      "params": {
+        "output": "/tmp/banyux-project-stage.zip",
+        "source": "."
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_hash",
+      "type_id": "file.hash",
+      "name": "Compute SHA-256",
+      "params": {
+        "algo": "sha256",
+        "path": ""
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_copy",
+      "type_id": "file.copy",
+      "name": "Copy to Backup Vault",
+      "params": {
+        "destination": "/tmp/banyux-flow-backups/project-backup.zip",
+        "overwrite": true,
+        "source": ""
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_verify",
+      "type_id": "file.exists",
+      "name": "Verify Backup Exists",
+      "params": {
+        "path": ""
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_done",
+      "type_id": "notify.completed",
+      "name": "Backup Verified",
+      "params": {
+        "summary_msg": "Backup archived, hashed, and verified"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from_node": "t_manual",
+      "from_port": "trigger",
+      "to_node": "n_mkdir",
+      "to_port": "in"
+    },
+    {
+      "id": "c2",
+      "from_node": "t_manual",
+      "from_port": "trigger",
+      "to_node": "n_arch",
+      "to_port": "in"
+    },
+    {
+      "id": "c3",
+      "from_node": "n_arch",
+      "from_port": "archive",
+      "to_node": "n_hash",
+      "to_port": "file"
+    },
+    {
+      "id": "c4",
+      "from_node": "n_hash",
+      "from_port": "file",
+      "to_node": "n_copy",
+      "to_port": "file"
+    },
+    {
+      "id": "c5",
+      "from_node": "n_copy",
+      "from_port": "file",
+      "to_node": "n_verify",
+      "to_port": "file"
+    },
+    {
+      "id": "c6",
+      "from_node": "n_verify",
+      "from_port": "file",
+      "to_node": "n_done",
+      "to_port": "result"
+    }
+  ],
+  "variables": {},
+  "settings": {
+    "timeout_secs": 120,
+    "per_node_timeout_secs": 60,
+    "max_loop_iterations": 1000,
+    "max_concurrency": 2,
+    "allow_background_execution": false,
+    "redact_secrets": true
+  },
+  "layout": {
+    "positions": {
+      "n_arch": {
+        "x": 288.0,
+        "y": 208.0
+      },
+      "n_copy": {
+        "x": 768.0,
+        "y": 208.0
+      },
+      "n_done": {
+        "x": 1248.0,
+        "y": 208.0
+      },
+      "n_hash": {
+        "x": 528.0,
+        "y": 208.0
+      },
+      "n_mkdir": {
+        "x": 288.0,
+        "y": 64.0
+      },
+      "n_verify": {
+        "x": 1008.0,
+        "y": 208.0
+      },
+      "t_manual": {
+        "x": 48.0,
+        "y": 144.0
+      }
+    },
+    "groups": [],
+    "pan_x": 0.0,
+    "pan_y": 0.0,
+    "zoom": 1.0,
+    "snap_to_grid": true
+  }
+}

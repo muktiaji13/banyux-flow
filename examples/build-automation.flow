@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "id": "wf_example_build_automation",
+  "name": "Build Automation",
+  "workflow_version": "0.1.0",
+  "description": "Runs a build command directly, checks exit code == 0, notifies on clean build, or saves a structured error report on failure.",
+  "category_group": "Developer & Backup",
+  "enabled": true,
+  "nodes": [
+    {
+      "id": "t_manual",
+      "type_id": "trigger.manual",
+      "name": "Manual Run",
+      "params": {
+        "payload_json": "{}"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_exec",
+      "type_id": "script.exec_binary",
+      "name": "Run Build Command",
+      "params": {
+        "args_json": "[\"--version\"]",
+        "executable": "/usr/bin/cargo",
+        "fail_on_nonzero": false,
+        "timeout_secs": 30.0,
+        "working_dir": ""
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_check",
+      "type_id": "logic.if",
+      "name": "Exit Code == 0?",
+      "params": {
+        "expected": "0",
+        "operator": "eq"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_pass",
+      "type_id": "notify.desktop",
+      "name": "Build Succeeded",
+      "params": {
+        "body": "Build command exited cleanly (0).",
+        "title": "Build Passed"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    },
+    {
+      "id": "n_err_rep",
+      "type_id": "notify.save_report",
+      "name": "Save Build Error Report",
+      "params": {
+        "format": "json",
+        "output_path": "/tmp/banyux-build-error-report.json"
+      },
+      "continue_on_error": false,
+      "timeout_secs": null,
+      "retry_count": 0,
+      "notes": ""
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from_node": "t_manual",
+      "from_port": "trigger",
+      "to_node": "n_exec",
+      "to_port": "in"
+    },
+    {
+      "id": "c2",
+      "from_node": "n_exec",
+      "from_port": "exit_code",
+      "to_node": "n_check",
+      "to_port": "value"
+    },
+    {
+      "id": "c3",
+      "from_node": "n_check",
+      "from_port": "true_out",
+      "to_node": "n_pass",
+      "to_port": "message"
+    },
+    {
+      "id": "c4",
+      "from_node": "n_check",
+      "from_port": "false_out",
+      "to_node": "n_err_rep",
+      "to_port": "data"
+    }
+  ],
+  "variables": {},
+  "settings": {
+    "timeout_secs": 120,
+    "per_node_timeout_secs": 60,
+    "max_loop_iterations": 1000,
+    "max_concurrency": 2,
+    "allow_background_execution": false,
+    "redact_secrets": true
+  },
+  "layout": {
+    "positions": {
+      "n_check": {
+        "x": 544.0,
+        "y": 160.0
+      },
+      "n_err_rep": {
+        "x": 800.0,
+        "y": 240.0
+      },
+      "n_exec": {
+        "x": 288.0,
+        "y": 160.0
+      },
+      "n_pass": {
+        "x": 800.0,
+        "y": 80.0
+      },
+      "t_manual": {
+        "x": 48.0,
+        "y": 160.0
+      }
+    },
+    "groups": [],
+    "pan_x": 0.0,
+    "pan_y": 0.0,
+    "zoom": 1.0,
+    "snap_to_grid": true
+  }
+}
