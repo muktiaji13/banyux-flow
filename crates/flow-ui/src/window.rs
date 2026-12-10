@@ -414,6 +414,41 @@ impl FlowMainWindow {
             });
         }
 
+        // If MukutistSh is missing on launch (and user did not choose Editor-Only mode),
+        // automatically open the Setup Dialog so the user can install via Cargo (`crates.io`)
+        // or switch to Editor-Only mode.
+        let is_test_app = app
+            .application_id()
+            .is_some_and(|id| id.as_str().ends_with(".Test"));
+        if !is_test_app
+            && !state.config.borrow().editor_only_mode
+            && !state.runtime_status.borrow().is_ready()
+        {
+            let st_prompt = Rc::downgrade(&state);
+            glib::idle_add_local_once(move || {
+                let Some(st) = st_prompt.upgrade() else {
+                    return;
+                };
+                let cfg_snap = st.config.borrow().clone();
+                let rt_snap = st.runtime_status.borrow().clone();
+                let st_cb = st_prompt.clone();
+                show_runtime_setup_dialog(
+                    &st.window,
+                    &cfg_snap,
+                    &rt_snap,
+                    move |new_cfg, new_rt| {
+                        if let Some(st_inner) = st_cb.upgrade() {
+                            *st_inner.config.borrow_mut() = new_cfg;
+                            *st_inner.runtime_status.borrow_mut() = new_rt;
+                            st_inner.refresh_runtime_badge();
+                            st_inner.refresh_header_and_status();
+                            st_inner.start_or_sync_triggers();
+                        }
+                    },
+                );
+            });
+        }
+
         state
     }
 

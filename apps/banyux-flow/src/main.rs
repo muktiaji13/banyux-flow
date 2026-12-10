@@ -11,13 +11,13 @@ use gtk4::prelude::*;
 use gtk4::Application;
 
 use flow_compiler::compile_workflow;
-use flow_core::config::{default_config_path, FlowAppConfig};
+use flow_core::config::{default_config_path, default_data_dir, FlowAppConfig};
 use flow_core::plugins::discover_plugins_in_dir;
 use flow_core::registry::NodeRegistry;
 use flow_core::schema::WorkflowDocument;
 use flow_core::templates::all_example_workflows;
 use flow_core::validator::{validate_workflow, IssueSeverity};
-use flow_runtime::discovery::{discover_mukutistsh, RuntimeStatus};
+use flow_runtime::discovery::{discover_mukutistsh, install_mukutistsh_via_cargo, RuntimeStatus};
 use flow_runtime::runner::{run_workflow_blocking, write_compiled_mkti_artifact, ExecutionMode};
 use flow_runtime::store::FlowSqliteStore;
 use flow_runtime::triggers::TriggerManager;
@@ -65,6 +65,9 @@ fn main() -> ExitCode {
             "export-examples" => {
                 return cmd_export_examples(&args[1..]);
             }
+            "setup-runtime" => {
+                return cmd_setup_runtime(&args[1..]);
+            }
             _ => {}
         }
     }
@@ -110,6 +113,7 @@ USAGE:
   banyux-flow watch-triggers [DIR]         Run user-level inotify & schedule trigger watcher
                                            (only executes workflows with allow_background_execution=true)
   banyux-flow export-examples <OUT_DIR>    Write all 5 built-in example .flow files to OUT_DIR
+  banyux-flow setup-runtime [--update]     Check MukutistSh or install/update via Cargo (crates.io)
   banyux-flow --doctor                     Inspect MukutistSh runtime, plugins, and config health
   banyux-flow --version                    Print version
   banyux-flow --help                       Print this help message"
@@ -422,4 +426,46 @@ fn cmd_export_examples(args: &[String]) -> ExitCode {
         println!("Exported {}", dst.display());
     }
     ExitCode::SUCCESS
+}
+
+fn cmd_setup_runtime(args: &[String]) -> ExitCode {
+    let force_update = args.iter().any(|a| a == "--update" || a == "--force");
+    let (mut cfg, _) = FlowAppConfig::load_default();
+    let rt_opt = if cfg.mukutistsh_path.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.mukutistsh_path.as_str())
+    };
+
+    if !force_update {
+        if let RuntimeStatus::Ready(info) = discover_mukutistsh(rt_opt) {
+            println!(
+                "MukutistSh is already installed and ready: v{} ({})",
+                info.version,
+                info.path.display()
+            );
+            println!("No download required. Pass `--update` to upgrade from crates.io via Cargo.");
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    println!("Installing `mukutistsh` from crates.io via Cargo into user-local runtime...");
+    match install_mukutistsh_via_cargo(&default_data_dir(), force_update) {
+        Ok(info) => {
+            cfg.mukutistsh_path = info.path.to_string_lossy().into_owned();
+            cfg.editor_only_mode = false;
+            let _ = cfg.save_to_path(&default_config_path());
+            println!(
+                "Installed MukutistSh v{} at {} (SHA-256: {})",
+                info.version,
+                info.path.display(),
+                info.sha256
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::from(1)
+        }
+    }
 }

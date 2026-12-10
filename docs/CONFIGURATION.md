@@ -48,9 +48,12 @@ max_log_entries = 2000
 Unless `editor_only_mode = true`, BANYUX Flow probes for a compatible `mukutistsh` binary (`>= 0.1.0, < 1.0.0`) in the following order:
 
 1. `mukutistsh_path` in `~/.config/banyux-flow/config.toml` (when non-empty)
-2. `~/.local/share/banyux-flow/runtime/bin/mukutistsh` (Flow user-local managed runtime)
-3. `~/.local/bin/mukutistsh` (standard MukutistSh user installation)
-4. `$PATH` entries (`mukutistsh`)
+2. `~/.local/share/banyux-flow/runtime/bin/mukutistsh` (Flow user-local Cargo-managed runtime)
+3. `$CARGO_HOME/bin/mukutistsh` and `~/.cargo/bin/mukutistsh` (standard Cargo `crates.io` installation)
+4. `~/.local/bin/mukutistsh` (standard MukutistSh user installation)
+5. `$PATH` entries (`mukutistsh`)
+
+If `mukutistsh` is not yet installed, BANYUX Flow automatically opens the **MukutistSh Runtime Setup** dialog on startup so you can install it in 1 click directly from **crates.io via Cargo** (`cargo install mukutistsh --locked --root ~/.local/share/banyux-flow/runtime`, zero GitHub binary downloads, zero `sudo`), or run `banyux-flow setup-runtime` from the terminal.
 
 Run `banyux-flow --doctor` at any time to inspect the resolved binary path, version, SHA-256 digest, detected host sub-runtimes (`Python`, `Shell`, `Node.js`, `SQLite`, `Rust`, `LuaJIT`, `GCC`, `Go`), and loaded plugins.
 

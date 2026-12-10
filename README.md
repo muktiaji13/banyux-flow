@@ -14,8 +14,8 @@ BANYUX Flow provides a responsive single-widget Cairo visual node editor, static
 > Before running workflows in **BANYUX Flow**, ensure these packages are installed on your Linux system:
 >
 > 1. **Primary Workflow Runtime (Required for Execution):**
->    - **`mukutistsh` (`>= 0.1.0, < 1.0.0`)** in `~/.local/bin/mukutistsh`, `$PATH`, or `~/.local/share/banyux-flow/runtime/bin/mukutistsh`.
->    - *(Note: Without `mukutistsh`, BANYUX Flow still launches cleanly in **Editor-Only Mode** for creating, editing, validating, and saving `.flow` workflows, or you can install a user-local copy via the built-in Runtime Setup Wizard without `sudo`.)*
+>    - **`mukutistsh` (`>= 0.1.0, < 1.0.0`)** in `~/.cargo/bin/mukutistsh`, `~/.local/bin/mukutistsh`, `$PATH`, or `~/.local/share/banyux-flow/runtime/bin/mukutistsh`.
+>    - *(Note: BANYUX Flow checks automatically on startup whether `mukutistsh` is already installed. If missing, the built-in Runtime Setup dialog or `banyux-flow setup-runtime` installs `mukutistsh` directly from **crates.io via Cargo** without `sudo` or GitHub binary downloads, or you can continue in **Editor-Only Mode**.)*
 > 2. **Core Desktop & Runtime Libraries (Required):**
 >    - **GTK4 (`>= 4.10`)**, **GLib / GIO**, **Cairo**
 >    - **Python 3 (`python3 >= 3.10`)** (used by compiled `@python` orchestration blocks)

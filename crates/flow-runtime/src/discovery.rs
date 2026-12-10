@@ -79,14 +79,25 @@ pub fn candidate_runtime_paths(configured_path: Option<&str>) -> Vec<PathBuf> {
         .join("mukutistsh");
     push_unique(&mut out, managed);
 
-    if let Ok(home) = env::var("HOME") {
-        if !home.trim().is_empty() {
+    if let Ok(cargo_home) = env::var("CARGO_HOME") {
+        if !cargo_home.trim().is_empty() {
             push_unique(
                 &mut out,
-                PathBuf::from(home)
-                    .join(".local")
-                    .join("bin")
-                    .join("mukutistsh"),
+                PathBuf::from(cargo_home).join("bin").join("mukutistsh"),
+            );
+        }
+    }
+
+    if let Ok(home) = env::var("HOME") {
+        if !home.trim().is_empty() {
+            let home_pb = PathBuf::from(&home);
+            push_unique(
+                &mut out,
+                home_pb.join(".cargo").join("bin").join("mukutistsh"),
+            );
+            push_unique(
+                &mut out,
+                home_pb.join(".local").join("bin").join("mukutistsh"),
             );
         }
     }
@@ -311,7 +322,92 @@ fn run_bounded(bin: &Path, args: &[&str], timeout: Duration) -> Result<String, S
     }
 }
 
+/// Installs or updates `mukutistsh` directly from crates.io via `cargo install mukutistsh`
+/// into `<target_data_dir>/runtime/bin/mukutistsh` (never via GitHub binary downloads, never `sudo`).
+/// If `!force_update` and a compatible `mukutistsh` is already installed on the machine, reuses it
+/// without re-downloading.
+pub fn install_mukutistsh_via_cargo(
+    target_data_dir: &Path,
+    force_update: bool,
+) -> Result<RuntimeInfo, String> {
+    if !force_update {
+        if let RuntimeStatus::Ready(existing) = discover_mukutistsh(None) {
+            return Ok(existing);
+        }
+    }
+
+    let cargo_bin = resolve_cargo_executable()?;
+    let runtime_root = target_data_dir.join("runtime");
+    fs::create_dir_all(&runtime_root).map_err(|e| {
+        format!(
+            "Failed to create runtime root {}: {e}",
+            runtime_root.display()
+        )
+    })?;
+
+    let mut cmd = Command::new(&cargo_bin);
+    cmd.arg("install")
+        .arg("mukutistsh")
+        .arg("--locked")
+        .arg("--root")
+        .arg(&runtime_root)
+        .env("CARGO_BUILD_JOBS", "2")
+        .stdin(Stdio::null());
+    if force_update {
+        cmd.arg("--force");
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run `{}`: {e}", cargo_bin.display()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "`cargo install mukutistsh` failed ({}): {}",
+            out.status,
+            stderr.trim()
+        ));
+    }
+
+    let target_bin = runtime_root.join("bin").join("mukutistsh");
+    match inspect_mukutistsh_binary(&target_bin) {
+        RuntimeStatus::Ready(installed) => Ok(installed),
+        other => Err(format!(
+            "Cargo install completed, but post-install check failed: {}",
+            other.summary_line()
+        )),
+    }
+}
+
+pub fn resolve_cargo_executable() -> Result<PathBuf, String> {
+    if let Ok(cargo_home) = env::var("CARGO_HOME") {
+        let p = PathBuf::from(cargo_home).join("bin").join("cargo");
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let p = PathBuf::from(home).join(".cargo").join("bin").join("cargo");
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if let Ok(path_var) = env::var("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let p = dir.join("cargo");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Err(
+        "Cargo (`cargo`) was not found on this system. Install Rust/Cargo first (e.g. `sudo apt install cargo` or `rustup`), then retry Install via Cargo."
+            .into(),
+    )
+}
+
 /// User-approved user-local installation into `<target_data_dir>/runtime/bin/mukutistsh`.
+/// If `source_binary_or_repo` is `None` and no local binary exists yet, installs from crates.io via Cargo.
 /// Never uses `sudo`, never modifies `/usr`, and never overwrites an existing installation
 /// unless `allow_overwrite` is explicitly true.
 pub fn install_user_local_mukutistsh(
@@ -332,6 +428,10 @@ pub fn install_user_local_mukutistsh(
             "Target runtime path {} already exists; explicit overwrite confirmation required",
             target_bin.display()
         ));
+    }
+
+    if source_binary_or_repo.is_none() {
+        return install_mukutistsh_via_cargo(target_data_dir, allow_overwrite);
     }
 
     let source_bin = resolve_install_source_binary(source_binary_or_repo)?;

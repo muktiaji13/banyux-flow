@@ -11,7 +11,10 @@ use gtk4::{
 use flow_core::config::{default_config_path, default_data_dir, FlowAppConfig};
 use flow_core::schema::WorkflowDocument;
 use flow_core::templates::all_example_workflows;
-use flow_runtime::discovery::{discover_mukutistsh, install_user_local_mukutistsh, RuntimeStatus};
+use flow_runtime::discovery::{
+    discover_mukutistsh, install_mukutistsh_via_cargo, install_user_local_mukutistsh, RuntimeInfo,
+    RuntimeStatus,
+};
 use flow_runtime::store::FlowSqliteStore;
 
 pub fn show_mkti_preview_dialog(parent: &ApplicationWindow, title: &str, mkti_code: &str) {
@@ -89,7 +92,7 @@ pub fn show_runtime_setup_dialog<F>(
     root.append(&hdr);
 
     let desc = Label::new(Some(
-        "BANYUX Flow compiles visual .flow graphs into MukutistSh (.mkti) scripts. You can use an existing MukutistSh installation, install a user-local copy into ~/.local/share/banyux-flow/runtime/bin/mukutistsh (no root/sudo), or continue in Editor-Only mode.",
+        "BANYUX Flow checks automatically whether MukutistSh is already installed (~/.cargo/bin, ~/.local/bin, or PATH). If missing, click 'Install via Cargo (crates.io)' to download and build `mukutistsh` directly via Cargo without root/sudo or GitHub binary downloads, or continue in Editor-Only mode.",
     ));
     desc.add_css_class("flow-muted");
     desc.set_wrap(true);
@@ -149,8 +152,13 @@ pub fn show_runtime_setup_dialog<F>(
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
     btn_row.set_halign(Align::End);
 
+    let already_ready = current_status.is_ready();
     let detect_btn = Button::with_label("Re-Detect Runtime");
-    let install_btn = Button::with_label("User-Local Install (No Sudo)");
+    let install_btn = Button::with_label(if already_ready {
+        "Update via Cargo (crates.io)"
+    } else {
+        "Install via Cargo (crates.io)"
+    });
     install_btn.add_css_class("flow-btn-cyan");
     let save_btn = Button::with_label("Apply & Save");
     save_btn.add_css_class("flow-btn-primary");
@@ -178,7 +186,11 @@ pub fn show_runtime_setup_dialog<F>(
             };
             let st = discover_mukutistsh(opt);
             sl.set_text(&format!("Detected Status: {}", st.summary_line()));
-            fl.set_text("Runtime probe completed.");
+            fl.set_text(if st.is_ready() {
+                "MukutistSh is already installed and ready."
+            } else {
+                "MukutistSh not detected yet. Click 'Install via Cargo (crates.io)' or enable Editor-Only Mode."
+            });
         });
     }
 
@@ -186,27 +198,60 @@ pub fn show_runtime_setup_dialog<F>(
         let pe = path_entry.clone();
         let sl = status_lbl.clone();
         let fl = feedback_lbl.clone();
+        let ib = install_btn.clone();
         install_btn.connect_clicked(move |_| {
-            let raw_hint = pe.text().to_string();
-            let hint_path = if raw_hint.trim().is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(raw_hint.trim()))
-            };
-            match install_user_local_mukutistsh(hint_path.as_deref(), &default_data_dir(), true) {
-                Ok(info) => {
-                    pe.set_text(&info.path.to_string_lossy());
-                    sl.set_text(&format!(
-                        "Detected Status: MukutistSh v{} ({})",
-                        info.version,
-                        info.path.display()
-                    ));
-                    fl.set_text("Installed verified user-local MukutistSh runtime.");
+            let raw_hint = pe.text().trim().to_string();
+            ib.set_sensitive(false);
+            fl.set_text(
+                "Running `cargo install mukutistsh` from crates.io in background (no sudo, please wait)...",
+            );
+
+            let (tx, rx) = std::sync::mpsc::channel::<Result<RuntimeInfo, String>>();
+            let force_cargo = already_ready;
+            std::thread::spawn(move || {
+                let res = if !raw_hint.is_empty() && Path::new(&raw_hint).exists() {
+                    install_user_local_mukutistsh(
+                        Some(Path::new(&raw_hint)),
+                        &default_data_dir(),
+                        true,
+                    )
+                } else {
+                    install_mukutistsh_via_cargo(&default_data_dir(), force_cargo)
+                };
+                let _ = tx.send(res);
+            });
+
+            let pe_done = pe.clone();
+            let sl_done = sl.clone();
+            let fl_done = fl.clone();
+            let ib_done = ib.clone();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                match rx.try_recv() {
+                    Ok(Ok(info)) => {
+                        pe_done.set_text(&info.path.to_string_lossy());
+                        sl_done.set_text(&format!(
+                            "Detected Status: MukutistSh v{} ({})",
+                            info.version,
+                            info.path.display()
+                        ));
+                        fl_done.set_text(
+                            "MukutistSh is ready via Cargo! Click 'Apply & Save' to use it.",
+                        );
+                        ib_done.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Ok(Err(err)) => {
+                        fl_done.set_text(&format!("Cargo install error: {err}"));
+                        ib_done.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        ib_done.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
                 }
-                Err(err) => {
-                    fl.set_text(&format!("Install error: {err}"));
-                }
-            }
+            });
         });
     }
 
