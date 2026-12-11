@@ -75,6 +75,9 @@ fn main() -> ExitCode {
     let autorun = args.iter().any(|a| a == "--autorun");
     let initial_file = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from);
 
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
     let app = Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -82,6 +85,7 @@ fn main() -> ExitCode {
 
     app.connect_activate(move |gtk_app| {
         let win_state = FlowMainWindow::build(gtk_app, initial_file.as_deref());
+        win_state.window.maximize();
         win_state.window.present();
         if autorun {
             let ws = std::rc::Rc::clone(&win_state);
