@@ -96,16 +96,14 @@ impl FlowMainWindow {
         let (cfg, cfg_warnings) = FlowAppConfig::load_default();
         let mut reg = NodeRegistry::with_builtins();
 
-        // Load external plugins from configured user plugin directory and bundled repo plugins dir
+        // Load external plugins from configured user plugin directory and system package plugins dir
         let user_plug_dir = PathBuf::from(&cfg.plugin_dir);
         let (mut manifests, mut plug_warnings) = discover_plugins_in_dir(&user_plug_dir);
-        if let Ok(cwd) = std::env::current_dir() {
-            let repo_plugs = cwd.join("plugins");
-            if repo_plugs.is_dir() && repo_plugs != user_plug_dir {
-                let (extra, w2) = discover_plugins_in_dir(&repo_plugs);
-                manifests.extend(extra);
-                plug_warnings.extend(w2);
-            }
+        let system_plugs = PathBuf::from("/usr/share/banyux-flow/plugins");
+        if system_plugs.is_dir() && system_plugs != user_plug_dir {
+            let (extra, w2) = discover_plugins_in_dir(&system_plugs);
+            manifests.extend(extra);
+            plug_warnings.extend(w2);
         }
         for m in manifests {
             if let Err(e) = reg.register_plugin(m) {
@@ -1242,7 +1240,7 @@ impl FlowMainWindow {
                 Arc::new(move |ev| {
                     if let (Some(ref p), Some(Ok(ref rec))) = (&db_path, &ev.run_result) {
                         if let Ok(st) = FlowSqliteStore::open_at(p) {
-                            let _ = st.record_execution_run(rec, &[], 200);
+                            let _ = st.record_execution_run(rec, &ev.secret_values, 200);
                         }
                     }
                 }),

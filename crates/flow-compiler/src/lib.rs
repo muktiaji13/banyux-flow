@@ -247,6 +247,30 @@ fn emit_polyglot_pre_bridge(
     out.push_str("@end\n\n");
 }
 
+fn sanitize_mkti_block_code(user_code: &str, comment_prefix: &str) -> String {
+    let normalized = user_code.replace("\r\n", "\n");
+    let mut out = String::with_capacity(normalized.len() + 32);
+    for (idx, line) in normalized.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let is_directive = trimmed == "@end"
+            || trimmed.starts_with("@end ")
+            || trimmed.starts_with("@end\t")
+            || trimmed.starts_with("@import ")
+            || trimmed.starts_with("@import\t");
+        if is_directive {
+            out.push_str(comment_prefix);
+            out.push(' ');
+            out.push_str(line);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 fn emit_native_polyglot_block(
     out: &mut String,
     lang: &str,
@@ -258,7 +282,12 @@ fn emit_native_polyglot_block(
         .get("code")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let safe_code = user_code.replace("\n@end", "\n# @end_escaped");
+    let comment_prefix = match lang {
+        "node" | "ts" | "rust" | "c" | "cpp" | "go" => "//",
+        "sql" | "lua" => "--",
+        _ => "#",
+    };
+    let safe_code = sanitize_mkti_block_code(user_code, comment_prefix);
 
     out.push_str(&format!("@{lang}\n"));
     match lang {
@@ -300,23 +329,37 @@ fn emit_native_polyglot_block(
             out.push_str("mukti.emit(_st);\n");
         }
         "rust" => {
-            out.push_str("static mut _FLOW_RUST_OUT: Option<String> = None;\n");
+            out.push_str("static _FLOW_RUST_OUT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();\n");
             out.push_str(
-                "fn flow_emit_raw(s: &str) { unsafe { _FLOW_RUST_OUT = Some(s.to_string()); } }\n",
+                "fn flow_emit_raw(s: &str) {\n    let lock = _FLOW_RUST_OUT.get_or_init(|| std::sync::Mutex::new(None));\n    if let Ok(mut guard) = lock.lock() { *guard = Some(s.to_string()); }\n}\n",
             );
             out.push_str("fn main() {\n");
             out.push_str("    let raw = mukti::input_raw();\n");
+            out.push_str("    let _poly_active = raw.contains(\"\\\"_poly_active\\\":true\") || raw.contains(\"\\\"_poly_active\\\": true\");\n");
+            out.push_str("    if _poly_active {\n");
             out.push_str(&safe_code);
             out.push('\n');
-            out.push_str("    let emitted = unsafe { _FLOW_RUST_OUT.clone() }.unwrap_or_else(|| \"null\".to_string());\n");
+            out.push_str("    }\n");
+            out.push_str("    let emitted = _FLOW_RUST_OUT.get().and_then(|m| m.lock().ok()).and_then(|g| g.clone()).unwrap_or_else(|| \"null\".to_string());\n");
             out.push_str("    if let Some(stripped) = raw.trim().strip_suffix('}') {\n");
             out.push_str("        mukti::emit_raw(&format!(\"{stripped},\\\"_poly_output\\\":{emitted}}}\"));\n");
             out.push_str("    } else {\n");
             out.push_str("        mukti::emit_raw(&raw);\n");
             out.push_str("    }\n}\n");
         }
+        "lua" => {
+            out.push_str("local _st = mukti.input() or {}\n");
+            out.push_str("if _st._poly_active then\n");
+            out.push_str("  local flowIn = _st._poly_input\n");
+            out.push_str("  local _polyOut = nil\n");
+            out.push_str("  local function flowEmit(v) _polyOut = v end\n");
+            out.push_str(&safe_code);
+            out.push('\n');
+            out.push_str("  _st._poly_output = _polyOut\n");
+            out.push_str("end\n");
+            out.push_str("mukti.emit(_st)\n");
+        }
         "sql" => {
-            // @sql replaces output with SELECT JSON array; store prior state on temp file via pre-bridge!
             out.push_str(&safe_code);
             out.push('\n');
         }
@@ -360,7 +403,8 @@ fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-const PYTHON_RUNTIME_HELPERS: &str = r####"import csv
+const PYTHON_RUNTIME_HELPERS: &str = r####"import contextlib
+import csv
 import datetime
 import fnmatch
 import hashlib
@@ -374,6 +418,8 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 _FLOW_PROTO = "banyux-flow-mkti/1.0"
@@ -388,14 +434,44 @@ def _now_ms():
 def _redact_obj(val):
     if not _FLOW_SECRETS:
         return val
-    raw = json.dumps(val, default=str)
-    for sec in _FLOW_SECRETS:
-        if sec and sec in raw:
-            raw = raw.replace(sec, "[REDACTED]")
-    try:
-        return json.loads(raw)
-    except Exception:
-        return raw
+    if isinstance(val, str):
+        out = val
+        for sec in _FLOW_SECRETS:
+            if sec and sec in out:
+                out = out.replace(sec, "[REDACTED]")
+        return out
+    if isinstance(val, dict):
+        return {_redact_obj(k): _redact_obj(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_redact_obj(v) for v in val]
+    if isinstance(val, tuple):
+        return tuple(_redact_obj(v) for v in val)
+    return val
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Blocked redirect to disallowed URL scheme: {scheme}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+def _http_open_safe(url, method="GET", headers=None, data_bytes=None, timeout_secs=10.0):
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Disallowed HTTP URL scheme `{scheme}` (only http/https supported)")
+    req = urllib.request.Request(url, data=data_bytes, headers=headers or {}, method=method)
+    opener = urllib.request.build_opener(_SafeHttpRedirectHandler())
+    with opener.open(req, timeout=max(1.0, float(timeout_secs))) as resp:
+        raw_b = resp.read(1024 * 1024).decode("utf-8", errors="replace")
+        return resp.status, raw_b
+
+def _flow_stash_path():
+    env_p = os.environ.get("BANYUX_FLOW_STATE_STASH", "").strip()
+    if env_p:
+        return env_p
+    base = os.path.join(os.path.expanduser("~/.local/share/banyux-flow"), ".stash")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, f"stash_{os.getppid()}_{os.getuid()}.json")
 
 def _flow_emit_event(payload):
     ev = dict(payload)
@@ -507,8 +583,10 @@ def _gather_inputs(node, connections, state):
     if not active_edges:
         return False, {}, incoming
     if not is_merge and not is_err_handler:
-        # Ensure at least all distinct required upstream feeds arrived when multiple ports exist
-        pass
+        required_ports = {c["to_port"] for c in incoming if c["from_port"] != "error"}
+        active_ports = {c["to_port"] for c in active_edges}
+        if not required_ports.issubset(active_ports):
+            return False, {}, incoming
 
     port_vals = {}
     for c in active_edges:
@@ -1071,7 +1149,8 @@ def _exec_single_node(node, inputs, state):
         try:
             loc = {"flow_in": _first_in(inputs, "in"), "flow_vars": state["vars"], "flow_out": None, "mukti": mukti}
             buf = io.StringIO()
-            exec(code, loc, loc)
+            with contextlib.redirect_stdout(buf):
+                exec(code, loc, loc)
             out_v = loc.get("flow_out")
             return {"out": out_v, "stdout": buf.getvalue()}, ["out", "stdout"]
         finally:
@@ -1160,6 +1239,49 @@ def _exec_single_node(node, inputs, state):
             return {"ok": True}, ["ok"]
         return {"ok": False}, ["ok"]
 
+    if ntype == "desktop.dbus_call":
+        bus = str(p.get("bus", "session")).strip().lower()
+        bus_flag = "--system" if bus == "system" else "--session"
+        dest = str(p.get("destination", "")).strip()
+        obj_path = str(p.get("object_path", "")).strip()
+        method = str(p.get("method", "")).strip()
+        if not dest or not obj_path.startswith("/") or "." not in method:
+            raise ValueError("Invalid D-Bus destination, object_path, or method")
+        raw_args = json.loads(str(p.get("args_json", "[]")) or "[]")
+        if not isinstance(raw_args, list):
+            raise ValueError("args_json must be a JSON array")
+        cmd = ["gdbus", "call", bus_flag, "--dest", dest, "--object-path", obj_path, "--method", method]
+        for a in raw_args:
+            cmd.append(str(a))
+        pr = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        if pr.returncode != 0:
+            raise RuntimeError(pr.stderr.strip() or f"gdbus failed ({pr.returncode})")
+        return {"result": pr.stdout.strip()}, ["result"]
+
+    if ntype == "desktop.banyux_app":
+        app = str(p.get("app", "banyux-files")).strip()
+        allowed_apps = ("banyux-files", "banyux-rust-browser", "banyux-browser", "banyux-terminal", "banyux-quick-action")
+        if app not in allowed_apps:
+            raise ValueError(f"Unsupported BANYUX application: {app}")
+        raw_target = str(inputs.get("target") or p.get("target", "")).strip()
+        cmd = [app]
+        if raw_target:
+            if app in ("banyux-rust-browser", "banyux-browser"):
+                low_t = raw_target.lower()
+                if not low_t.startswith(("https://", "http://")):
+                    raise ValueError("Browser target must start with http:// or https://")
+                cmd.append(raw_target)
+            elif app == "banyux-terminal":
+                cmd.extend(["-d", _expand_path(raw_target)])
+            elif app == "banyux-files":
+                cmd.append(_expand_path(raw_target))
+        resolved = shutil.which(app)
+        if not resolved:
+            raise FileNotFoundError(f"BANYUX app `{app}` is not installed in PATH")
+        cmd[0] = resolved
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"launched": True, "app": app}, ["launched", "app"]
+
     if ntype == "system.info":
         pr = subprocess.run([_mukti_bin(), "system", "info"], capture_output=True, text=True, timeout=15)
         return {"info": {"raw": pr.stdout.strip()}, "summary": pr.stdout.strip()}, ["info", "summary"]
@@ -1208,18 +1330,23 @@ def _exec_single_node(node, inputs, state):
     if ntype == "system.http_request":
         url = str(p.get("url", "")).strip()
         method = str(p.get("method", "GET")).upper()
+        if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            raise ValueError(f"Unsupported HTTP method: {method}")
         headers = {"User-Agent": "BANYUX-Flow/0.1.0"}
+        extra_raw = str(p.get("headers", "{}")).strip() or "{}"
+        extra_h = json.loads(extra_raw)
+        if not isinstance(extra_h, dict):
+            raise ValueError("HTTP headers must be a JSON object")
+        for hk, hv in extra_h.items():
+            headers[str(hk)] = str(hv)
         tok = str(p.get("auth_token", "")).strip()
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         data_bytes = None
         if "body" in inputs and inputs["body"] is not None:
             data_bytes = json.dumps(inputs["body"]).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=max(1.0, float(p.get("timeout_secs", 10.0)))) as resp:
-            raw_b = resp.read(1024 * 1024).decode("utf-8", errors="replace")
-            code = resp.status
+            headers.setdefault("Content-Type", "application/json")
+        code, raw_b = _http_open_safe(url, method=method, headers=headers, data_bytes=data_bytes, timeout_secs=p.get("timeout_secs", 10.0))
         try:
             parsed_b = json.loads(raw_b)
         except Exception:
@@ -1277,15 +1404,47 @@ def _exec_single_node(node, inputs, state):
         return {"out": in_val}, ["out"]
 
     if ntype == "notify.save_report":
-        out_p = _expand_path(p.get("output_path", "/tmp/banyux-flow-report.json"))
-        os.makedirs(os.path.dirname(out_p), exist_ok=True)
+        out_p = _expand_path(p.get("output_path", "~/.local/share/banyux-flow/reports/flow-report.json"))
+        os.makedirs(os.path.dirname(out_p), mode=0o700, exist_ok=True)
         payload = {"workflow_id": _FLOW_WF_ID, "generated_at": datetime.datetime.now().isoformat(), "data": inputs.get("data")}
-        with open(out_p, "w", encoding="utf-8") as f:
+        fd = os.open(out_p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             if p.get("format", "json") == "markdown":
                 f.write(f"# BANYUX Flow Execution Report\n\n- Workflow: `{_FLOW_WF_ID}`\n- Timestamp: `{payload['generated_at']}`\n\n```json\n{json.dumps(payload['data'], indent=2, default=str)}\n```\n")
             else:
                 json.dump(payload, f, indent=2, default=str)
         return {"report_file": out_p}, ["report_file"]
+
+    if ntype == "notify.webhook":
+        url = str(p.get("url", "")).strip()
+        preset = str(p.get("preset", "custom")).strip().lower()
+        in_val = _first_in(inputs, "message")
+        msg = str(p.get("message", "{input}")).replace("{input}", "" if in_val is None else str(in_val))
+        extra_raw = str(p.get("extra_json", "{}")).strip() or "{}"
+        extra = json.loads(extra_raw)
+        if not isinstance(extra, dict):
+            raise ValueError("extra_json must be a JSON object")
+        if preset == "discord":
+            body_obj = {"content": msg}
+        elif preset == "slack":
+            body_obj = {"text": msg}
+        elif preset == "telegram":
+            body_obj = {"text": msg}
+        elif preset == "ntfy":
+            body_obj = {"message": msg, "title": "BANYUX Flow"}
+        else:
+            body_obj = {"message": msg, "workflow_id": _FLOW_WF_ID, "data": in_val}
+        body_obj.update(extra)
+        headers = {"User-Agent": "BANYUX-Flow/0.1.0", "Content-Type": "application/json"}
+        tok = str(p.get("secret_token", "")).strip()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        code, raw_b = _http_open_safe(url, method="POST", headers=headers, data_bytes=json.dumps(body_obj).encode("utf-8"), timeout_secs=10.0)
+        try:
+            parsed_b = json.loads(raw_b)
+        except Exception:
+            parsed_b = raw_b
+        return {"status": code, "response": parsed_b}, ["status", "response"]
 
     raise RuntimeError(f"Unhandled node type `{ntype}`")
 
@@ -1375,10 +1534,10 @@ def _flow_prepare_polyglot(node, connections, state):
     state["_poly_input"] = _first_in(inputs, "in")
     state["_poly_output"] = None
     # Stash envelope backup for @sql blocks that emit raw SELECT rows
-    stash = os.environ.get("BANYUX_FLOW_STATE_STASH", "")
-    if stash:
-        with open(stash, "w", encoding="utf-8") as f:
-            json.dump(state, f)
+    stash = _flow_stash_path()
+    fd = os.open(stash, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(state, f)
     _flow_emit_event({"event": "node_start", "node_id": nid, "input": inputs})
 
 def _flow_complete_polyglot(node):
@@ -1388,7 +1547,7 @@ def _flow_complete_polyglot(node):
         state = incoming
         poly_out = state.pop("_poly_output", None)
     else:
-        stash = os.environ.get("BANYUX_FLOW_STATE_STASH", "")
+        stash = _flow_stash_path()
         with open(stash, "r", encoding="utf-8") as f:
             state = json.load(f)
         poly_out = incoming
@@ -1431,16 +1590,39 @@ mod tests {
 
     use super::{compile_workflow, FLOW_MKTI_PROTOCOL};
 
+    fn find_portable_mukutistsh() -> Option<std::path::PathBuf> {
+        if let Ok(path_env) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                let c = dir.join("mukutistsh");
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let p = Path::new(&home);
+            for c in [
+                p.join(".cargo/bin/mukutistsh"),
+                p.join(".local/bin/mukutistsh"),
+            ] {
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
     #[test]
-    fn compiles_all_five_example_templates_and_passes_mukutistsh_check() {
+    fn compiles_all_example_templates_and_passes_mukutistsh_check() {
         let reg = NodeRegistry::with_builtins();
         let templates = all_example_workflows();
-        assert_eq!(templates.len(), 5);
+        assert_eq!(templates.len(), 8);
 
         let Ok(tmp) = tempfile::tempdir() else {
             panic!("tempdir failed");
         };
-        let mukti_bin = Path::new("/home/mukti/.local/bin/mukutistsh");
+        let mukti_bin = find_portable_mukutistsh();
 
         for wf in &templates {
             let compiled = compile_workflow(wf, &reg);
@@ -1466,10 +1648,10 @@ mod tests {
             let recompiled = compile_workflow(&moved, &reg).unwrap_or_else(|_| unreachable!());
             assert_eq!(artifact.mkti_source, recompiled.mkti_source);
 
-            if mukti_bin.is_file() {
+            if let Some(ref bin_path) = mukti_bin {
                 let script_path = tmp.path().join(format!("{}.mkti", wf.id));
                 assert!(fs::write(&script_path, artifact.mkti_source.as_bytes()).is_ok());
-                let out = Command::new(mukti_bin)
+                let out = Command::new(bin_path)
                     .arg("check")
                     .arg(&script_path)
                     .output();
@@ -1546,5 +1728,55 @@ mod tests {
         assert!(artifact.mkti_source.contains("@node\n"));
         assert!(artifact.mkti_source.contains("@python\n"));
         assert!(artifact.block_count >= 5);
+    }
+
+    #[test]
+    fn sanitizes_polyglot_end_breakouts_and_compiles_integration_nodes() {
+        let escaped_sh = super::sanitize_mkti_block_code("echo 1\r\n@end\n  @import evil\n", "#");
+        assert!(!escaped_sh.contains("\n@end"));
+        assert!(!escaped_sh.contains("\n  @import"));
+        assert!(escaped_sh.contains("# @end"));
+
+        let escaped_rust = super::sanitize_mkti_block_code("@end\nprintln!(\"ok\");", "//");
+        assert!(escaped_rust.starts_with("// @end"));
+        assert!(!super::PYTHON_RUNTIME_HELPERS.contains("static mut"));
+
+        let reg = NodeRegistry::with_builtins();
+        let mut wf = WorkflowDocument::new_empty("Integration");
+        let n_t = reg.instantiate("trigger.manual", "t1".into()).unwrap();
+        let n_d = reg.instantiate("desktop.dbus_call", "d1".into()).unwrap();
+        let mut n_h = reg.instantiate("notify.webhook", "w1".into()).unwrap();
+        n_h.params.insert(
+            "url".into(),
+            serde_json::json!("https://discord.com/api/webhooks/123/abc"),
+        );
+        let n_a = reg.instantiate("desktop.banyux_app", "a1".into()).unwrap();
+        wf.nodes = vec![n_t, n_d, n_h, n_a];
+        wf.connections = vec![
+            Connection {
+                id: "c1".into(),
+                from_node: "t1".into(),
+                from_port: "trigger".into(),
+                to_node: "d1".into(),
+                to_port: "in".into(),
+            },
+            Connection {
+                id: "c2".into(),
+                from_node: "d1".into(),
+                from_port: "result".into(),
+                to_node: "w1".into(),
+                to_port: "message".into(),
+            },
+            Connection {
+                id: "c3".into(),
+                from_node: "w1".into(),
+                from_port: "response".into(),
+                to_node: "a1".into(),
+                to_port: "target".into(),
+            },
+        ];
+        let compiled = compile_workflow(&wf, &reg).expect("integration workflow compiles");
+        assert!(compiled.mkti_source.contains("_SafeHttpRedirectHandler"));
+        assert!(compiled.mkti_source.contains("redirect_stdout"));
     }
 }

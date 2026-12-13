@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection as SqlConnection};
@@ -59,10 +61,14 @@ impl FlowSqliteStore {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create SQLite directory: {e}"))?;
+                #[cfg(unix)]
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             }
         }
         let conn = SqlConnection::open(path)
             .map_err(|e| format!("Failed to open SQLite database {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;

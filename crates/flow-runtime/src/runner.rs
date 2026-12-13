@@ -187,10 +187,13 @@ pub fn write_compiled_mkti_artifact(
             }
         })
         .collect();
+    fs::create_dir_all(artifacts_dir).map_err(|e| format!("Failed creating artifacts dir: {e}"))?;
+    let _ = fs::set_permissions(artifacts_dir, fs::Permissions::from_mode(0o700));
     let target = artifacts_dir.join(format!("{safe_id}.mkti"));
     let tmp = artifacts_dir.join(format!("{safe_id}.mkti.tmp"));
     fs::write(&tmp, compiled.mkti_source.as_bytes())
         .map_err(|e| format!("Failed to write .mkti artifact: {e}"))?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     fs::rename(&tmp, &target).map_err(|e| format!("Failed to finalize .mkti artifact: {e}"))?;
     Ok(target)
 }

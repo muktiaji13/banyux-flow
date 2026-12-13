@@ -29,9 +29,9 @@ mod tests {
     use crate::triggers::TriggerManager;
 
     fn require_local_mukutistsh() -> crate::discovery::RuntimeInfo {
-        match discover_mukutistsh(Some("/home/mukti/.local/bin/mukutistsh")) {
+        match discover_mukutistsh(None) {
             RuntimeStatus::Ready(info) => info,
-            other => panic!("Expected ready MukutistSh runtime, got: {other:?}"),
+            other => panic!("Expected ready MukutistSh runtime in PATH or $HOME, got: {other:?}"),
         }
     }
 
@@ -388,5 +388,91 @@ mod tests {
             "payload-from-inotify"
         );
         mgr.shutdown();
+    }
+
+    #[test]
+    fn image_organizer_skips_non_images_and_script_python_redacts_stdout_secrets() {
+        use flow_core::templates::build_image_organizer;
+
+        let rt = require_local_mukutistsh();
+        let reg = NodeRegistry::with_builtins();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let artifacts = tmp.path().join("artifacts");
+
+        // 1. Image Organizer with a .txt input MUST skip file.image_resize and file.move
+        let mut org_wf = build_image_organizer(&reg);
+        let note_file = tmp.path().join("readme.txt");
+        fs::write(&note_file, "not an image").unwrap();
+        let dest_dir = tmp.path().join("pics");
+        if let Some(n) = org_wf.node_by_id_mut("n_ext") {
+            n.params.insert(
+                "file_fallback".into(),
+                serde_json::json!(note_file.to_string_lossy().into_owned()),
+            );
+        }
+        if let Some(n) = org_wf.node_by_id_mut("n_mkdir") {
+            n.params.insert(
+                "path".into(),
+                serde_json::json!(dest_dir.to_string_lossy().into_owned()),
+            );
+        }
+        if let Some(n) = org_wf.node_by_id_mut("n_move") {
+            n.params.insert(
+                "destination".into(),
+                serde_json::json!(dest_dir.to_string_lossy().into_owned()),
+            );
+        }
+        let rec_org = run_workflow_blocking(
+            &org_wf,
+            &reg,
+            &rt,
+            &artifacts,
+            ExecutionMode::Triggered {
+                trigger_type: "trigger.file_created".into(),
+                payload: serde_json::json!({ "file": note_file.to_string_lossy() }),
+            },
+        )
+        .expect("image organizer run");
+        assert_eq!(rec_org.status, "success");
+        assert_eq!(
+            rec_org.node_summaries.get("n_resize").map(|s| s.status),
+            Some(NodeExecStatus::Skipped)
+        );
+        assert_eq!(
+            rec_org.node_summaries.get("n_move").map(|s| s.status),
+            Some(NodeExecStatus::Skipped)
+        );
+
+        // 2. script.python print() stdout is captured & secret containing quotes is safely redacted
+        let mut py_wf = WorkflowDocument::new_empty("Py Stdout & Secret Quote Test");
+        py_wf.variables.insert(
+            "API_TOKEN".into(),
+            WorkflowVariable {
+                value: serde_json::json!("sec\"with'quotes"),
+                secret: true,
+                description: String::new(),
+            },
+        );
+        let t_m = reg.instantiate("trigger.manual", "t1".into()).unwrap();
+        let mut n_py = reg.instantiate("script.python", "p1".into()).unwrap();
+        n_py.params.insert(
+            "code".into(),
+            serde_json::json!("print('leaked:', flow_vars['API_TOKEN'])\nflow_out = {'ok': True, 'raw': flow_vars['API_TOKEN']}"),
+        );
+        py_wf.nodes = vec![t_m, n_py];
+        py_wf.connections = vec![Connection {
+            id: "c1".into(),
+            from_node: "t1".into(),
+            from_port: "trigger".into(),
+            to_node: "p1".into(),
+            to_port: "in".into(),
+        }];
+        let py_rec = run_workflow_blocking(&py_wf, &reg, &rt, &artifacts, ExecutionMode::Manual)
+            .expect("py run");
+        assert_eq!(py_rec.status, "success");
+        let out_json = &py_rec.node_summaries["p1"].output_json;
+        assert!(out_json.contains("leaked:"));
+        assert!(!out_json.contains("with'quotes"));
+        assert!(out_json.contains("[REDACTED]"));
     }
 }

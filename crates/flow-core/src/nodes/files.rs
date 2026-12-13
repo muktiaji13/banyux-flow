@@ -449,7 +449,10 @@ pub fn register(out: &mut Vec<NodeTypeSpec>) {
             mkti_mapping: "mukutistsh image resize <input> --width W [-o <output>]".into(),
             destructive: false,
             plugin_source: None,
-            inputs: vec![PortDef::input("file", "Image File", FlowValueType::FileRef, false)],
+            inputs: vec![
+                PortDef::input("file", "Image File", FlowValueType::FileRef, false),
+                PortDef::input("in", "Gate / Trigger", FlowValueType::Any, false),
+            ],
             outputs: vec![
                 PortDef::output("image", "Resized Image", FlowValueType::FileRef),
                 PortDef::error_output(),

@@ -41,7 +41,31 @@ pub struct PluginManifest {
 
 impl PluginManifest {
     pub fn load_from_dir(plugin_dir: &Path) -> Result<Self, String> {
+        let dir_meta = fs::symlink_metadata(plugin_dir).map_err(|e| {
+            format!(
+                "Failed to inspect plugin directory {}: {e}",
+                plugin_dir.display()
+            )
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(format!(
+                "Refusing symlink or non-directory plugin root: {}",
+                plugin_dir.display()
+            ));
+        }
         let manifest_file = plugin_dir.join("plugin.json");
+        let manifest_meta = fs::symlink_metadata(&manifest_file).map_err(|e| {
+            format!(
+                "Failed to read plugin manifest {}: {e}",
+                manifest_file.display()
+            )
+        })?;
+        if manifest_meta.file_type().is_symlink() || !manifest_meta.is_file() {
+            return Err(format!(
+                "Refusing symlink or non-regular plugin manifest: {}",
+                manifest_file.display()
+            ));
+        }
         let raw = fs::read_to_string(&manifest_file).map_err(|e| {
             format!(
                 "Failed to read plugin manifest {}: {e}",
@@ -82,6 +106,19 @@ impl PluginManifest {
         let canon_dir = fs::canonicalize(plugin_dir)
             .map_err(|e| format!("Failed to canonicalize plugin dir: {e}"))?;
         let exe_candidate = canon_dir.join(&self.executable);
+        let candidate_meta = fs::symlink_metadata(&exe_candidate).map_err(|e| {
+            format!(
+                "Plugin `{}` executable `{}` not found: {e}",
+                self.name,
+                exe_candidate.display()
+            )
+        })?;
+        if candidate_meta.file_type().is_symlink() {
+            return Err(format!(
+                "Plugin `{}` executable cannot be a symbolic link",
+                self.name
+            ));
+        }
         let canon_exe = fs::canonicalize(&exe_candidate).map_err(|e| {
             format!(
                 "Plugin `{}` executable `{}` not found: {e}",
@@ -167,7 +204,10 @@ pub fn discover_plugins_in_dir(root: &Path) -> (Vec<PluginManifest>, Vec<String>
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() && path.join("plugin.json").is_file() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() && meta.is_dir() && path.join("plugin.json").is_file() {
             match PluginManifest::load_from_dir(&path) {
                 Ok(m) => loaded.push(m),
                 Err(err) => warnings.push(err),

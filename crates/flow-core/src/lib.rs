@@ -76,10 +76,10 @@ mod tests {
     }
 
     #[test]
-    fn all_five_example_workflows_pass_strict_validation() {
+    fn all_example_workflows_pass_strict_validation() {
         let reg = NodeRegistry::with_builtins();
         let templates = all_example_workflows();
-        assert_eq!(templates.len(), 5);
+        assert_eq!(templates.len(), 8);
         for wf in &templates {
             let report = validate_workflow(wf, &reg);
             assert!(

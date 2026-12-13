@@ -9,6 +9,9 @@ pub fn all_example_workflows() -> Vec<WorkflowDocument> {
         build_download_cleaner(&reg),
         build_project_backup(&reg),
         build_automation_pipeline(&reg),
+        build_webhook_alert(&reg),
+        build_dbus_desktop_control(&reg),
+        build_api_to_banyux_app(&reg),
     ]
 }
 
@@ -108,7 +111,7 @@ pub fn build_image_organizer(reg: &NodeRegistry) -> WorkflowDocument {
     let mut n_trig = make_node(reg, "trigger.file_created", "t_file", "File Created");
     n_trig.params.insert(
         "watch_dir".into(),
-        serde_json::json!("/tmp/banyux-flow-inbox"),
+        serde_json::json!("~/.local/share/banyux-flow/inbox"),
     );
 
     let mut n_ext = make_node(reg, "file.check_ext", "n_ext", "Check Image Extension");
@@ -121,7 +124,7 @@ pub fn build_image_organizer(reg: &NodeRegistry) -> WorkflowDocument {
     let mut n_mkdir = make_node(reg, "file.mkdir", "n_mkdir", "Ensure Pictures Folder");
     n_mkdir.params.insert(
         "path".into(),
-        serde_json::json!("/tmp/banyux-flow-pictures"),
+        serde_json::json!("~/.local/share/banyux-flow/pictures"),
     );
 
     let mut n_resize = make_node(
@@ -137,7 +140,7 @@ pub fn build_image_organizer(reg: &NodeRegistry) -> WorkflowDocument {
     let mut n_move = make_node(reg, "file.move", "n_move", "Move to Pictures");
     n_move.params.insert(
         "destination".into(),
-        serde_json::json!("/tmp/banyux-flow-pictures"),
+        serde_json::json!("~/.local/share/banyux-flow/pictures"),
     );
     n_move
         .params
@@ -158,6 +161,7 @@ pub fn build_image_organizer(reg: &NodeRegistry) -> WorkflowDocument {
         conn("c2", "n_ext", "matches", "n_if", "value"),
         conn("c3", "n_if", "true_out", "n_mkdir", "in"),
         conn("c4", "n_ext", "file", "n_resize", "file"),
+        conn("c4_gate", "n_if", "true_out", "n_resize", "in"),
         conn("c5", "n_mkdir", "dir", "n_move", "dest"),
         conn("c6", "n_resize", "image", "n_move", "file"),
         conn("c7", "n_move", "moved", "n_notify", "message"),
@@ -182,10 +186,9 @@ pub fn build_download_cleaner(reg: &NodeRegistry) -> WorkflowDocument {
 
     let n_sched = make_node(reg, "trigger.schedule", "t_sched", "Hourly Schedule");
     let mut n_list = make_node(reg, "file.list_dir", "n_list", "List Downloads");
-    n_list.params.insert(
-        "directory".into(),
-        serde_json::json!("/tmp/banyux-flow-downloads"),
-    );
+    n_list
+        .params
+        .insert("directory".into(), serde_json::json!("~/Downloads"));
 
     let mut n_filter = make_node(
         reg,
@@ -198,15 +201,14 @@ pub fn build_download_cleaner(reg: &NodeRegistry) -> WorkflowDocument {
         .insert("extensions".into(), serde_json::json!("pdf,txt,md,zip,csv"));
 
     let mut n_mkdir = make_node(reg, "file.mkdir", "n_mkdir", "Create Organized Folder");
-    n_mkdir.params.insert(
-        "path".into(),
-        serde_json::json!("/tmp/banyux-flow-downloads/Organized"),
-    );
+    n_mkdir
+        .params
+        .insert("path".into(), serde_json::json!("~/Downloads/Organized"));
 
     let mut n_move = make_node(reg, "file.move", "n_move", "Move Matched Files");
     n_move.params.insert(
         "destination".into(),
-        serde_json::json!("/tmp/banyux-flow-downloads/Organized"),
+        serde_json::json!("~/Downloads/Organized"),
     );
     n_move
         .params
@@ -215,7 +217,7 @@ pub fn build_download_cleaner(reg: &NodeRegistry) -> WorkflowDocument {
     let mut n_report = make_node(reg, "notify.save_report", "n_report", "Save Cleanup Report");
     n_report.params.insert(
         "output_path".into(),
-        serde_json::json!("/tmp/banyux-flow-cleanup-report.json"),
+        serde_json::json!("~/.local/share/banyux-flow/reports/cleanup-report.json"),
     );
 
     doc.nodes = vec![n_sched, n_list, n_filter, n_mkdir, n_move, n_report];
@@ -247,9 +249,10 @@ pub fn build_project_backup(reg: &NodeRegistry) -> WorkflowDocument {
     let n_trig = make_node(reg, "trigger.manual", "t_manual", "Manual Run");
 
     let mut n_mkdir = make_node(reg, "file.mkdir", "n_mkdir", "Ensure Backup Vault");
-    n_mkdir
-        .params
-        .insert("path".into(), serde_json::json!("/tmp/banyux-flow-backups"));
+    n_mkdir.params.insert(
+        "path".into(),
+        serde_json::json!("~/.local/share/banyux-flow/backups"),
+    );
 
     let mut n_arch = make_node(reg, "file.archive", "n_arch", "Archive Project (.zip)");
     n_arch
@@ -257,7 +260,7 @@ pub fn build_project_backup(reg: &NodeRegistry) -> WorkflowDocument {
         .insert("source".into(), serde_json::json!("."));
     n_arch.params.insert(
         "output".into(),
-        serde_json::json!("/tmp/banyux-project-stage.zip"),
+        serde_json::json!("~/.local/share/banyux-flow/backups/project-stage.zip"),
     );
 
     let mut n_hash = make_node(reg, "file.hash", "n_hash", "Compute SHA-256");
@@ -268,7 +271,7 @@ pub fn build_project_backup(reg: &NodeRegistry) -> WorkflowDocument {
     let mut n_copy = make_node(reg, "file.copy", "n_copy", "Copy to Backup Vault");
     n_copy.params.insert(
         "destination".into(),
-        serde_json::json!("/tmp/banyux-flow-backups/project-backup.zip"),
+        serde_json::json!("~/.local/share/banyux-flow/backups/project-backup.zip"),
     );
     n_copy
         .params
@@ -346,7 +349,7 @@ pub fn build_automation_pipeline(reg: &NodeRegistry) -> WorkflowDocument {
     );
     n_err_rep.params.insert(
         "output_path".into(),
-        serde_json::json!("/tmp/banyux-build-error-report.json"),
+        serde_json::json!("~/.local/share/banyux-flow/reports/build-error-report.json"),
     );
 
     doc.nodes = vec![n_trig, n_exec, n_check, n_pass, n_err_rep];
@@ -362,6 +365,169 @@ pub fn build_automation_pipeline(reg: &NodeRegistry) -> WorkflowDocument {
     doc.set_position("n_check", 544.0, 160.0);
     doc.set_position("n_pass", 800.0, 80.0);
     doc.set_position("n_err_rep", 800.0, 240.0);
+    doc
+}
+
+/// 14.6 Webhook Alert: Manual Run -> Check Disk Space -> Compare < 15% -> If Low -> Webhook Alert + Healthy Notice
+pub fn build_webhook_alert(reg: &NodeRegistry) -> WorkflowDocument {
+    let mut doc = WorkflowDocument::new_empty("Webhook Disk Alert");
+    doc.id = "wf_example_webhook_alert".into();
+    doc.category_group = "Integrations & Webhooks".into();
+    doc.description = "Checks free disk percentage and sends a Discord/Slack/Telegram webhook alert if disk space drops below 15%.".into();
+
+    let n_trig = make_node(reg, "trigger.manual", "t_manual", "Manual Run");
+    let mut n_disk = make_node(reg, "system.disk_space", "n_disk", "Check Root Disk");
+    n_disk
+        .params
+        .insert("mount_path".into(), serde_json::json!("/"));
+
+    let mut n_cmp = make_node(reg, "logic.compare", "n_cmp", "Free Disk < 15%");
+    n_cmp.params.insert("op".into(), serde_json::json!("lt"));
+    n_cmp
+        .params
+        .insert("b_fallback".into(), serde_json::json!("15"));
+
+    let n_if = make_node(reg, "logic.if", "n_if", "Disk Low?");
+
+    let mut n_hook = make_node(reg, "notify.webhook", "n_hook", "Send Webhook Alert");
+    n_hook
+        .params
+        .insert("preset".into(), serde_json::json!("discord"));
+    n_hook.params.insert(
+        "url".into(),
+        serde_json::json!("https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN"),
+    );
+    n_hook.params.insert(
+        "message".into(),
+        serde_json::json!("Low disk space warning on BANYUX host: {input}"),
+    );
+
+    let mut n_ok = make_node(reg, "notify.desktop", "n_ok", "Disk Healthy Notice");
+    n_ok.params
+        .insert("title".into(), serde_json::json!("Disk Space Healthy"));
+    n_ok.params.insert(
+        "body".into(),
+        serde_json::json!("Root filesystem free space is above 15% threshold."),
+    );
+
+    doc.nodes = vec![n_trig, n_disk, n_cmp, n_if, n_hook, n_ok];
+    doc.connections = vec![
+        conn("c1", "t_manual", "trigger", "n_disk", "in"),
+        conn("c2", "n_disk", "free_pct", "n_cmp", "a"),
+        conn("c3", "n_cmp", "result", "n_if", "value"),
+        conn("c4", "n_if", "true_out", "n_hook", "message"),
+        conn("c5", "n_if", "false_out", "n_ok", "message"),
+    ];
+
+    doc.set_position("t_manual", 48.0, 160.0);
+    doc.set_position("n_disk", 288.0, 160.0);
+    doc.set_position("n_cmp", 528.0, 160.0);
+    doc.set_position("n_if", 768.0, 160.0);
+    doc.set_position("n_hook", 1024.0, 80.0);
+    doc.set_position("n_ok", 1024.0, 240.0);
+    doc
+}
+
+/// 14.7 Linux D-Bus Desktop Controller: Manual Run -> D-Bus Method Call -> Log Reply
+pub fn build_dbus_desktop_control(reg: &NodeRegistry) -> WorkflowDocument {
+    let mut doc = WorkflowDocument::new_empty("Linux D-Bus Desktop Control");
+    doc.id = "wf_example_dbus_desktop_control".into();
+    doc.category_group = "Integrations & Desktop".into();
+    doc.description = "Communicates with Linux desktop services or MPRIS media players safely over D-Bus without shell string interpolation.".into();
+
+    let n_trig = make_node(reg, "trigger.manual", "t_manual", "Manual Run");
+    let mut n_dbus = make_node(reg, "desktop.dbus_call", "n_dbus", "Query Session D-Bus");
+    n_dbus
+        .params
+        .insert("bus".into(), serde_json::json!("session"));
+    n_dbus.params.insert(
+        "destination".into(),
+        serde_json::json!("org.freedesktop.DBus"),
+    );
+    n_dbus.params.insert(
+        "object_path".into(),
+        serde_json::json!("/org/freedesktop/DBus"),
+    );
+    n_dbus.params.insert(
+        "method".into(),
+        serde_json::json!("org.freedesktop.DBus.GetId"),
+    );
+    n_dbus
+        .params
+        .insert("args_json".into(), serde_json::json!("[]"));
+
+    let mut n_log = make_node(reg, "notify.log", "n_log", "Log D-Bus Response");
+    n_log
+        .params
+        .insert("level".into(), serde_json::json!("info"));
+    n_log.params.insert(
+        "message".into(),
+        serde_json::json!("D-Bus response: {input}"),
+    );
+
+    doc.nodes = vec![n_trig, n_dbus, n_log];
+    doc.connections = vec![
+        conn("c1", "t_manual", "trigger", "n_dbus", "in"),
+        conn("c2", "n_dbus", "result", "n_log", "data"),
+    ];
+
+    doc.set_position("t_manual", 48.0, 160.0);
+    doc.set_position("n_dbus", 304.0, 160.0);
+    doc.set_position("n_log", 560.0, 160.0);
+    doc
+}
+
+/// 14.8 API Fetch & Open in BANYUX App: Manual Run -> HTTP Request -> Save Report -> Open with BANYUX Files
+pub fn build_api_to_banyux_app(reg: &NodeRegistry) -> WorkflowDocument {
+    let mut doc = WorkflowDocument::new_empty("API Report & Open in BANYUX App");
+    doc.id = "wf_example_api_banyux_app".into();
+    doc.category_group = "Integrations & Webhooks".into();
+    doc.description = "Fetches JSON from a REST API, saves a local execution report, and opens it directly in BANYUX File Manager.".into();
+
+    let n_trig = make_node(reg, "trigger.manual", "t_manual", "Manual Run");
+    let mut n_http = make_node(reg, "system.http_request", "n_http", "Fetch API JSON");
+    n_http
+        .params
+        .insert("method".into(), serde_json::json!("GET"));
+    n_http.params.insert(
+        "url".into(),
+        serde_json::json!("https://api.github.com/repos/muktiaji13/banyux-flow"),
+    );
+    n_http.params.insert(
+        "headers".into(),
+        serde_json::json!("{\"Accept\":\"application/vnd.github+json\"}"),
+    );
+
+    let mut n_rep = make_node(reg, "notify.save_report", "n_rep", "Save API Report");
+    n_rep.params.insert(
+        "output_path".into(),
+        serde_json::json!("~/.local/share/banyux-flow/reports/github-api-report.json"),
+    );
+    n_rep
+        .params
+        .insert("format".into(), serde_json::json!("json"));
+
+    let mut n_open = make_node(
+        reg,
+        "desktop.banyux_app",
+        "n_open",
+        "Reveal in BANYUX Files",
+    );
+    n_open
+        .params
+        .insert("app".into(), serde_json::json!("banyux-files"));
+
+    doc.nodes = vec![n_trig, n_http, n_rep, n_open];
+    doc.connections = vec![
+        conn("c1", "t_manual", "trigger", "n_http", "body"),
+        conn("c2", "n_http", "response", "n_rep", "data"),
+        conn("c3", "n_rep", "report_file", "n_open", "target"),
+    ];
+
+    doc.set_position("t_manual", 48.0, 160.0);
+    doc.set_position("n_http", 304.0, 160.0);
+    doc.set_position("n_rep", 560.0, 160.0);
+    doc.set_position("n_open", 816.0, 160.0);
     doc
 }
 

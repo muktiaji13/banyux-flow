@@ -116,7 +116,7 @@ USAGE:
   banyux-flow run <WORKFLOW.flow>          Validate, compile, and execute via MukutistSh
   banyux-flow watch-triggers [DIR]         Run user-level inotify & schedule trigger watcher
                                            (only executes workflows with allow_background_execution=true)
-  banyux-flow export-examples <OUT_DIR>    Write all 5 built-in example .flow files to OUT_DIR
+  banyux-flow export-examples <OUT_DIR>    Write all built-in example .flow files to OUT_DIR
   banyux-flow setup-runtime [--update]     Check MukutistSh or install/update via Cargo (crates.io)
   banyux-flow --doctor                     Inspect MukutistSh runtime, plugins, and config health
   banyux-flow --version                    Print version
@@ -130,13 +130,11 @@ fn load_configured_registry(cfg: &FlowAppConfig) -> (NodeRegistry, Vec<String>) 
     let p_dir = PathBuf::from(&cfg.plugin_dir);
     let (mut manifests, w1) = discover_plugins_in_dir(&p_dir);
     warnings.extend(w1);
-    if let Ok(cwd) = env::current_dir() {
-        let repo_plugs = cwd.join("plugins");
-        if repo_plugs.is_dir() && repo_plugs != p_dir {
-            let (m2, w2) = discover_plugins_in_dir(&repo_plugs);
-            manifests.extend(m2);
-            warnings.extend(w2);
-        }
+    let sys_plugs = PathBuf::from("/usr/share/banyux-flow/plugins");
+    if sys_plugs.is_dir() && sys_plugs != p_dir {
+        let (m2, w2) = discover_plugins_in_dir(&sys_plugs);
+        manifests.extend(m2);
+        warnings.extend(w2);
     }
     for m in manifests {
         if let Err(e) = reg.register_plugin(m) {
@@ -255,6 +253,11 @@ fn cmd_compile(args: &[String]) -> ExitCode {
         if let Err(e) = fs::write(&dst, compiled.mkti_source.as_bytes()) {
             eprintln!("Failed to write {}: {e}", dst.display());
             return ExitCode::from(1);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o600));
         }
         println!(
             "Compiled `{}` -> {} ({} MukutistSh blocks)",

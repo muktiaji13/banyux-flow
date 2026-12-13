@@ -169,7 +169,13 @@ pub fn validate_workflow(doc: &WorkflowDocument, registry: &NodeRegistry) -> Val
             }
         }
 
-        for json_key in ["payload_json", "fallback_json", "args_json"] {
+        for json_key in [
+            "payload_json",
+            "fallback_json",
+            "args_json",
+            "headers",
+            "extra_json",
+        ] {
             if let Some(raw_json) = node.params.get(json_key).and_then(|v| v.as_str()) {
                 if !raw_json.trim().is_empty() {
                     if let Err(err) = serde_json::from_str::<serde_json::Value>(raw_json) {
@@ -196,8 +202,83 @@ pub fn validate_workflow(doc: &WorkflowDocument, registry: &NodeRegistry) -> Val
                                 node.name
                             ),
                         });
+                    } else if matches!(json_key, "headers" | "extra_json")
+                        && !serde_json::from_str::<serde_json::Value>(raw_json)
+                            .map(|v| v.is_object())
+                            .unwrap_or(false)
+                    {
+                        issues.push(ValidationIssue {
+                            severity: IssueSeverity::Error,
+                            code: "JSON_MUST_BE_OBJECT".into(),
+                            node_id: Some(node.id.clone()),
+                            message: format!(
+                                "`{json_key}` on `{}` must be a JSON object",
+                                node.name
+                            ),
+                        });
                     }
                 }
+            }
+        }
+
+        if matches!(
+            node.type_id.as_str(),
+            "system.http_request" | "notify.webhook"
+        ) {
+            if let Some(url) = node.params.get("url").and_then(|v| v.as_str()) {
+                let u = url.trim();
+                let lower = u.to_ascii_lowercase();
+                if !u.is_empty()
+                    && !u.contains('{')
+                    && !(lower.starts_with("https://") || lower.starts_with("http://"))
+                {
+                    issues.push(ValidationIssue {
+                        severity: IssueSeverity::Error,
+                        code: "UNSAFE_HTTP_SCHEME".into(),
+                        node_id: Some(node.id.clone()),
+                        message: format!(
+                            "URL on `{}` must start with http:// or https://",
+                            node.name
+                        ),
+                    });
+                }
+            }
+        }
+
+        if node.type_id == "desktop.dbus_call" {
+            let obj_path = node
+                .params
+                .get("object_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if !obj_path.starts_with('/') || obj_path.chars().any(char::is_whitespace) {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Error,
+                    code: "INVALID_DBUS_OBJECT_PATH".into(),
+                    node_id: Some(node.id.clone()),
+                    message: format!(
+                        "`object_path` on `{}` must start with `/` without whitespace",
+                        node.name
+                    ),
+                });
+            }
+            let method = node
+                .params
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if !method.contains('.') || method.chars().any(char::is_whitespace) {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Error,
+                    code: "INVALID_DBUS_METHOD".into(),
+                    node_id: Some(node.id.clone()),
+                    message: format!(
+                        "`method` on `{}` must be a valid Interface.Method name",
+                        node.name
+                    ),
+                });
             }
         }
 

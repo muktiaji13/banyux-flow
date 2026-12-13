@@ -24,6 +24,7 @@ pub struct TriggerFireEvent {
     pub trigger_node_id: String,
     pub trigger_type: String,
     pub payload: serde_json::Value,
+    pub secret_values: Vec<String>,
     pub run_result: Option<Result<ExecutionHistoryRecord, String>>,
 }
 
@@ -48,6 +49,10 @@ struct RegisteredTimer {
     type_id: String,
     interval: Duration,
     next_fire: Instant,
+    daily_hhmm: Option<(u8, u8)>,
+    last_fired_ymd: Option<(i32, i32)>,
+    repeat: bool,
+    fired_count: u64,
 }
 
 pub struct TriggerManager {
@@ -229,6 +234,11 @@ fn dispatch_triggered_run(
     active_runs.fetch_add(1, Ordering::SeqCst);
 
     thread::spawn(move || {
+        let secret_values = if workflow.settings.redact_secrets {
+            workflow.secret_values()
+        } else {
+            Vec::new()
+        };
         let run_result = runtime.as_ref().map(|rt| {
             run_workflow_blocking(
                 &workflow,
@@ -248,6 +258,7 @@ fn dispatch_triggered_run(
             trigger_node_id,
             trigger_type,
             payload,
+            secret_values,
             run_result,
         });
     });
@@ -538,6 +549,34 @@ fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+fn parse_daily_hhmm(raw: &str) -> Option<(u8, u8)> {
+    let trimmed = raw.trim();
+    let (h_str, m_str) = trimmed.split_once(':')?;
+    let hh = h_str.parse::<u8>().ok()?;
+    let mm = m_str.parse::<u8>().ok()?;
+    if hh < 24 && mm < 60 {
+        Some((hh, mm))
+    } else {
+        None
+    }
+}
+
+fn current_local_ymd_hm() -> Option<((i32, i32), (u8, u8))> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let res = unsafe { libc::localtime_r(&secs, &mut tm) };
+    if res.is_null() {
+        return None;
+    }
+    Some((
+        (tm.tm_year, tm.tm_yday),
+        (tm.tm_hour.clamp(0, 23) as u8, tm.tm_min.clamp(0, 59) as u8),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn timer_worker_loop(
     stop_flag: Arc<AtomicBool>,
@@ -562,35 +601,80 @@ fn timer_worker_loop(
             let now = Instant::now();
             for wf in snapshot {
                 for node in &wf.nodes {
-                    let secs_opt = match node.type_id.as_str() {
-                        "trigger.timer" => node
-                            .params
-                            .get("seconds")
-                            .or_else(|| node.params.get("interval_secs"))
-                            .and_then(|v| v.as_f64())
-                            .map(|s| s.max(1.0) as u64),
-                        "trigger.schedule" => node
-                            .params
-                            .get("interval_secs")
-                            .and_then(|v| v.as_f64())
-                            .map(|s| s.max(1.0) as u64)
-                            .or_else(|| {
-                                node.params
-                                    .get("interval_minutes")
-                                    .and_then(|v| v.as_f64())
-                                    .map(|m| (m.max(1.0) * 60.0) as u64)
-                            }),
-                        _ => None,
-                    };
-                    if let Some(secs) = secs_opt {
-                        let interval = Duration::from_secs(secs);
-                        timers.push(RegisteredTimer {
-                            workflow: wf.clone(),
-                            node_id: node.id.clone(),
-                            type_id: node.type_id.clone(),
-                            interval,
-                            next_fire: now + interval,
-                        });
+                    match node.type_id.as_str() {
+                        "trigger.timer" => {
+                            if let Some(secs) = node
+                                .params
+                                .get("seconds")
+                                .or_else(|| node.params.get("interval_secs"))
+                                .and_then(|v| v.as_f64())
+                                .map(|s| s.max(1.0) as u64)
+                            {
+                                let repeat = node
+                                    .params
+                                    .get("repeat")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true);
+                                let interval = Duration::from_secs(secs);
+                                timers.push(RegisteredTimer {
+                                    workflow: wf.clone(),
+                                    node_id: node.id.clone(),
+                                    type_id: node.type_id.clone(),
+                                    interval,
+                                    next_fire: now + interval,
+                                    daily_hhmm: None,
+                                    last_fired_ymd: None,
+                                    repeat,
+                                    fired_count: 0,
+                                });
+                            }
+                        }
+                        "trigger.schedule" => {
+                            let daily = node
+                                .params
+                                .get("daily_hhmm")
+                                .and_then(|v| v.as_str())
+                                .and_then(parse_daily_hhmm);
+                            if let Some((hh, mm)) = daily {
+                                let interval = Duration::from_secs(15);
+                                timers.push(RegisteredTimer {
+                                    workflow: wf.clone(),
+                                    node_id: node.id.clone(),
+                                    type_id: node.type_id.clone(),
+                                    interval,
+                                    next_fire: now + Duration::from_secs(1),
+                                    daily_hhmm: Some((hh, mm)),
+                                    last_fired_ymd: None,
+                                    repeat: true,
+                                    fired_count: 0,
+                                });
+                            } else if let Some(secs) = node
+                                .params
+                                .get("interval_secs")
+                                .and_then(|v| v.as_f64())
+                                .map(|s| s.max(1.0) as u64)
+                                .or_else(|| {
+                                    node.params
+                                        .get("interval_minutes")
+                                        .and_then(|v| v.as_f64())
+                                        .map(|m| (m.max(1.0) * 60.0) as u64)
+                                })
+                            {
+                                let interval = Duration::from_secs(secs);
+                                timers.push(RegisteredTimer {
+                                    workflow: wf.clone(),
+                                    node_id: node.id.clone(),
+                                    type_id: node.type_id.clone(),
+                                    interval,
+                                    next_fire: now + interval,
+                                    daily_hhmm: None,
+                                    last_fired_ymd: None,
+                                    repeat: true,
+                                    fired_count: 0,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -605,7 +689,8 @@ fn timer_worker_loop(
             break;
         }
 
-        if timers.is_empty() {
+        let has_active_timers = timers.iter().any(|t| t.repeat || t.fired_count == 0);
+        if !has_active_timers {
             drop(cvar.wait(guard));
             continue;
         }
@@ -613,7 +698,7 @@ fn timer_worker_loop(
         let now = Instant::now();
         let mut earliest = now + Duration::from_secs(3600);
         for t in &timers {
-            if t.next_fire < earliest {
+            if (t.repeat || t.fired_count == 0) && t.next_fire < earliest {
                 earliest = t.next_fire;
             }
         }
@@ -626,25 +711,40 @@ fn timer_worker_loop(
         drop(guard);
 
         let fire_now = Instant::now();
+        let local_clock = current_local_ymd_hm();
         for t in &mut timers {
-            if fire_now >= t.next_fire {
-                t.next_fire = fire_now + t.interval;
-                let payload = serde_json::json!({
-                    "interval_secs": t.interval.as_secs(),
-                });
-                dispatch_triggered_run(
-                    t.workflow.clone(),
-                    t.node_id.clone(),
-                    t.type_id.clone(),
-                    payload,
-                    registry.clone(),
-                    runtime.clone(),
-                    artifacts_dir.clone(),
-                    concurrency_cap,
-                    Arc::clone(&active_runs),
-                    Arc::clone(&callback),
-                );
+            if (!t.repeat && t.fired_count > 0) || fire_now < t.next_fire {
+                continue;
             }
+            t.next_fire = fire_now + t.interval;
+
+            if let Some((target_hh, target_mm)) = t.daily_hhmm {
+                let Some((today_ymd, (cur_h, cur_m))) = local_clock else {
+                    continue;
+                };
+                if t.last_fired_ymd == Some(today_ymd) || (cur_h, cur_m) < (target_hh, target_mm) {
+                    continue;
+                }
+                t.last_fired_ymd = Some(today_ymd);
+            }
+
+            t.fired_count += 1;
+            let payload = serde_json::json!({
+                "interval_secs": t.interval.as_secs(),
+                "fired_count": t.fired_count,
+            });
+            dispatch_triggered_run(
+                t.workflow.clone(),
+                t.node_id.clone(),
+                t.type_id.clone(),
+                payload,
+                registry.clone(),
+                runtime.clone(),
+                artifacts_dir.clone(),
+                concurrency_cap,
+                Arc::clone(&active_runs),
+                Arc::clone(&callback),
+            );
         }
     }
 }

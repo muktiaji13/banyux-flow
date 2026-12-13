@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -78,14 +81,22 @@ impl Default for NodePosition {
     }
 }
 
+fn default_group_color() -> String {
+    "#1E3A8A".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasGroup {
     pub id: String,
+    #[serde(alias = "name")]
     pub title: String,
     pub x: f64,
     pub y: f64,
+    #[serde(alias = "w")]
     pub width: f64,
+    #[serde(alias = "h")]
     pub height: f64,
+    #[serde(default = "default_group_color")]
     pub color_hex: String,
 }
 
@@ -207,8 +218,15 @@ impl WorkflowDocument {
         }
         let json = self.to_json_pretty()?;
         let tmp = path.with_extension("flow.tmp");
-        fs::write(&tmp, json.as_bytes())
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts
+            .open(&tmp)
             .map_err(|e| format!("Failed to write temporary .flow file: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed to flush temporary .flow file: {e}"))?;
         fs::rename(&tmp, path).map_err(|e| format!("Failed to commit .flow file: {e}"))
     }
 
@@ -277,6 +295,28 @@ impl WorkflowDocument {
                     if let Some(s) = v.as_str() {
                         if s.len() >= 3 {
                             secrets.push(s.to_string());
+                        }
+                    }
+                } else if k == "headers" {
+                    if let Some(raw_hdrs) = v.as_str() {
+                        if let Ok(serde_json::Value::Object(map)) =
+                            serde_json::from_str::<serde_json::Value>(raw_hdrs)
+                        {
+                            for (hk, hv) in map {
+                                let hu = hk.to_ascii_uppercase();
+                                if (hu == "AUTHORIZATION"
+                                    || hu == "PROXY-AUTHORIZATION"
+                                    || hu == "COOKIE"
+                                    || hu.contains("API-KEY")
+                                    || hu.contains("TOKEN")
+                                    || is_likely_secret_key(&hk))
+                                    && hv.as_str().is_some_and(|s| s.len() >= 3)
+                                {
+                                    if let Some(s) = hv.as_str() {
+                                        secrets.push(s.to_string());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
