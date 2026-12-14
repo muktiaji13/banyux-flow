@@ -105,11 +105,11 @@ To uninstall:
 ### 3. Build Debian (`.deb`) or Arch Linux Package
 
 ```bash
-# Build dist/banyux-flow_0.1.0_amd64.deb
+# Build dist/banyux-flow_0.1.1_amd64.deb
 ./scripts/build-deb.sh
 
 # Install .deb on Ubuntu / Debian / BANYUX OS:
-sudo apt install ./dist/banyux-flow_0.1.0_amd64.deb
+sudo apt install ./dist/banyux-flow_0.1.1_amd64.deb
 ```
 
 For Arch Linux, build with `makepkg` from `packaging/arch/PKGBUILD`.
