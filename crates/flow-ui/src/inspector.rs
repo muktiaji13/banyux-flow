@@ -36,7 +36,7 @@ impl NodeInspector {
     ) -> Rc<Self> {
         let root = GtkBox::new(Orientation::Vertical, 0);
         root.add_css_class("flow-inspector");
-        root.set_width_request(264);
+        root.set_width_request(236);
 
         let header = GtkBox::new(Orientation::Horizontal, 6);
         header.set_margin_top(8);
@@ -60,6 +60,7 @@ impl NodeInspector {
         scroll.set_vexpand(true);
         scroll.set_hexpand(true);
         scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        scroll.set_propagate_natural_width(false);
 
         let content_box = GtkBox::new(Orientation::Vertical, 8);
         content_box.set_margin_top(4);

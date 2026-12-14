@@ -102,8 +102,8 @@ impl FlowCanvas {
         area.set_vexpand(true);
         area.set_focusable(true);
         area.set_can_focus(true);
-        area.set_content_width(640);
-        area.set_content_height(420);
+        area.set_content_width(320);
+        area.set_content_height(200);
 
         let canvas = Rc::new(Self {
             area,

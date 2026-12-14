@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Label, Notebook, Orientation, ScrolledWindow, TextView, WrapMode,
+    Align, Box as GtkBox, Button, Label, Notebook, Orientation, PolicyType, ScrolledWindow,
+    TextView, WrapMode,
 };
 
 use flow_core::types::NodeExecStatus;
@@ -47,7 +48,7 @@ impl ExecutionDebuggerPanel {
     pub fn new() -> Rc<Self> {
         let root = GtkBox::new(Orientation::Vertical, 0);
         root.add_css_class("flow-bottom-panel");
-        root.set_height_request(148);
+        root.set_height_request(120);
 
         let bar = GtkBox::new(Orientation::Horizontal, 6);
         bar.set_margin_top(5);
@@ -89,7 +90,11 @@ impl ExecutionDebuggerPanel {
         bar.append(&stop_btn);
         bar.append(&rerun_btn);
         bar.append(&clear_btn);
-        root.append(&bar);
+        let bar_scroll = ScrolledWindow::new();
+        bar_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+        bar_scroll.set_propagate_natural_width(false);
+        bar_scroll.set_child(Some(&bar));
+        root.append(&bar_scroll);
 
         let notebook = Notebook::new();
         notebook.set_vexpand(true);

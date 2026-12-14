@@ -129,16 +129,30 @@ impl FlowMainWindow {
 
         let store = FlowSqliteStore::open_default().ok();
 
+        let (def_w, def_h) = gdk::Display::default()
+            .and_then(|d| d.monitors().item(0))
+            .and_downcast::<gdk::Monitor>()
+            .map(|m| {
+                let g = m.geometry();
+                (
+                    g.width().clamp(760, cfg.window_width.max(760)),
+                    g.height().clamp(500, cfg.window_height.max(500)),
+                )
+            })
+            .unwrap_or((cfg.window_width, cfg.window_height));
+
         let window = ApplicationWindow::builder()
             .application(app)
             .title("BANYUX Flow")
-            .default_width(cfg.window_width)
-            .default_height(cfg.window_height)
+            .default_width(def_w)
+            .default_height(def_h)
             .build();
+        window.set_size_request(680, 460);
         window.add_css_class("flow-window");
 
         // HeaderBar
         let header = HeaderBar::new();
+        header.set_show_title_buttons(true);
         header.add_css_class("flow-header");
 
         let brand = Label::new(Some("BANYUX FLOW"));
@@ -146,6 +160,8 @@ impl FlowMainWindow {
         header.pack_start(&brand);
 
         let title_lbl = Label::new(Some(&initial_doc.name));
+        title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title_lbl.set_max_width_chars(32);
         title_lbl.set_margin_start(8);
         header.pack_start(&title_lbl);
 
@@ -169,8 +185,13 @@ impl FlowMainWindow {
         tab_bar_outer.add_css_class("flow-tabbar");
         let tab_strip_box = GtkBox::new(Orientation::Horizontal, 4);
         tab_strip_box.set_hexpand(true);
+        let tab_scroll = ScrolledWindow::new();
+        tab_scroll.set_hexpand(true);
+        tab_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+        tab_scroll.set_propagate_natural_width(false);
+        tab_scroll.set_child(Some(&tab_strip_box));
         let new_tab_btn = Button::with_label("+ Tab");
-        tab_bar_outer.append(&tab_strip_box);
+        tab_bar_outer.append(&tab_scroll);
         tab_bar_outer.append(&new_tab_btn);
         root_vbox.append(&tab_bar_outer);
 
@@ -221,7 +242,11 @@ impl FlowMainWindow {
         for w in [&zoom_out_btn, &zoom_reset_btn, &zoom_in_btn, &settings_btn] {
             toolbar.append(w);
         }
-        root_vbox.append(&toolbar);
+        let toolbar_scroll = ScrolledWindow::new();
+        toolbar_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+        toolbar_scroll.set_propagate_natural_width(false);
+        toolbar_scroll.set_child(Some(&toolbar));
+        root_vbox.append(&toolbar_scroll);
 
         // 3. Shared Document & Registry
         let registry_rc = Rc::new(RefCell::new(reg));
@@ -230,7 +255,7 @@ impl FlowMainWindow {
         // Left Sidebar: Node Library
         let left_sidebar = GtkBox::new(Orientation::Vertical, 6);
         left_sidebar.add_css_class("flow-sidebar");
-        left_sidebar.set_width_request(214);
+        left_sidebar.set_width_request(196);
 
         let lib_hdr = Label::new(Some("NODE LIBRARY"));
         lib_hdr.add_css_class("flow-section-title");
@@ -258,6 +283,7 @@ impl FlowMainWindow {
         let lib_scroll = ScrolledWindow::new();
         lib_scroll.set_vexpand(true);
         lib_scroll.set_hscrollbar_policy(PolicyType::Never);
+        lib_scroll.set_propagate_natural_width(false);
         let lib_nodes_box = GtkBox::new(Orientation::Vertical, 5);
         lib_nodes_box.set_margin_top(4);
         lib_nodes_box.set_margin_bottom(10);
@@ -278,7 +304,7 @@ impl FlowMainWindow {
         right_paned.set_end_child(Some(inspector.widget()));
         right_paned.set_resize_end_child(false);
         right_paned.set_shrink_end_child(false);
-        right_paned.set_position((cfg.window_width - 490).max(520));
+        right_paned.set_position((def_w - 450).max(340));
 
         let top_workspace_paned = Paned::new(Orientation::Horizontal);
         top_workspace_paned.set_start_child(Some(&left_sidebar));
@@ -287,7 +313,7 @@ impl FlowMainWindow {
         top_workspace_paned.set_end_child(Some(&right_paned));
         top_workspace_paned.set_resize_end_child(true);
         top_workspace_paned.set_shrink_end_child(false);
-        top_workspace_paned.set_position(218);
+        top_workspace_paned.set_position(200);
 
         // Bottom Execution & Debugger Panel
         let debugger = ExecutionDebuggerPanel::new();
@@ -307,7 +333,7 @@ impl FlowMainWindow {
         main_v_paned.set_end_child(Some(debugger.widget()));
         main_v_paned.set_resize_end_child(false);
         main_v_paned.set_shrink_end_child(false);
-        main_v_paned.set_position((cfg.window_height - 275).max(300));
+        main_v_paned.set_position((def_h - 240).max(240));
         root_vbox.append(&main_v_paned);
 
         // 4. Status Bar
@@ -316,6 +342,7 @@ impl FlowMainWindow {
         let status_left_lbl = Label::new(Some("Ready"));
         status_left_lbl.set_halign(Align::Start);
         status_left_lbl.set_hexpand(true);
+        status_left_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let status_right_lbl = Label::new(Some("Zoom: 100%"));
         status_right_lbl.set_halign(Align::End);
         statusbar.append(&status_left_lbl);
@@ -1678,6 +1705,14 @@ impl FlowMainWindow {
                 }
                 if key == Key::F6 {
                     let _ = st.start_run(true);
+                    return Propagation::Stop;
+                }
+                if key == Key::F11 {
+                    if st.window.is_fullscreen() {
+                        st.window.unfullscreen();
+                    } else {
+                        st.window.fullscreen();
+                    }
                     return Propagation::Stop;
                 }
                 if mods.contains(ModifierType::CONTROL_MASK) {
