@@ -1,8 +1,8 @@
 # BANYUX Flow (`org.banyux.Flow`)
 
-**BANYUX Flow** is a native Linux visual workflow automation platform built in **Rust + GTK4** for **BANYUX OS**, Ubuntu 24.04+, Arch Linux, and compatible Linux distributions.
+**BANYUX Flow** is a native Linux visual workflow automation app built in **Rust + GTK4** for **BANYUX OS**, Ubuntu 24.04+, Arch Linux, and compatible Linux distributions.
 
-BANYUX Flow provides a responsive single-widget Cairo visual node editor, static graph validator, `.flow` to `.mkti` compiler, execution monitor, zero-polling Linux `inotify` trigger manager, and interactive breakpoint debugger. **[MukutistSh](https://github.com/muktiaji13/mukutistsh)** is the primary execution runtime that executes all generated `.mkti` workflows.
+BANYUX Flow provides a responsive single-widget Cairo visual node editor, static graph validator, `.flow` to `.mkti` compiler, execution monitor, zero-polling Linux `inotify` trigger manager, and interactive breakpoint debugger. **[MukutistSh](https://github.com/muktiaji13/mukutistsh)** is the primary execution runtime that runs all generated `.mkti` workflows.
 
 ---
 
@@ -15,7 +15,7 @@ BANYUX Flow provides a responsive single-widget Cairo visual node editor, static
 >
 > 1. **Primary Workflow Runtime (Required for Execution):**
 >    - **`mukutistsh` (`>= 0.1.0, < 1.0.0`)** in `~/.cargo/bin/mukutistsh`, `~/.local/bin/mukutistsh`, `$PATH`, or `~/.local/share/banyux-flow/runtime/bin/mukutistsh`.
->    - *(Note: BANYUX Flow checks automatically on startup whether `mukutistsh` is already installed. If missing, the built-in Runtime Setup dialog or `banyux-flow setup-runtime` installs `mukutistsh` directly from **crates.io via Cargo** without `sudo` or GitHub binary downloads, or you can continue in **Editor-Only Mode**.)*
+>    - *(Note: BANYUX Flow checks on startup whether `mukutistsh` is already installed. If missing, the Runtime Setup dialog or `banyux-flow setup-runtime` installs `mukutistsh` from **crates.io via Cargo** without `sudo` or GitHub binary downloads, or you can stay in **Editor-Only Mode**.)*
 > 2. **Core Desktop & Runtime Libraries (Required):**
 >    - **GTK4 (`>= 4.10`)**, **GLib / GIO**, **Cairo**
 >    - **Python 3 (`python3 >= 3.10`)** (used by compiled `@python` orchestration blocks)
@@ -94,7 +94,7 @@ chmod +x scripts/*.sh
 
 This installs `~/.local/bin/banyux-flow`, `~/.local/share/applications/org.banyux.Flow.desktop` (with absolute `Exec=`/`TryExec=` paths so XFCE/GNOME/KDE search finds **BANYUX Flow** immediately), full SVG + `16..256` PNG icons, `examples/*.flow`, and `plugins/text_stats`.
 
-To uninstall cleanly:
+To uninstall:
 
 ```bash
 ./scripts/uninstall.sh

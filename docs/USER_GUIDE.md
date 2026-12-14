@@ -6,7 +6,7 @@ Every BANYUX Flow automation is stored as a versioned `.flow` JSON document (`sc
 
 1. **Trigger Nodes** initiate a workflow (`Manual Run`, `Schedule`, `Timer`, `File Created`, `File Modified`, `File Deleted`, `Directory Watch`, `Keyboard Shortcut`, `Application Launch`, `System Event`).
 2. **Action, Logic, Data, & Script Nodes** transform typed inputs (`Trigger`, `String`, `Number`, `Boolean`, `Array`, `Object`, `FileRef`, `BinaryRef`, `Any`) and emit outputs through color-coded ports.
-3. **Error Ports & Retry** allow any node to either automatically retry (`0..10` times), continue on error, or route failures cleanly through an `error` port.
+3. **Error Ports & Retry** allow any node to either automatically retry (`0..10` times), continue on error, or route failures directly through an `error` port.
 4. **Canvas Presentation Separation:** Moving nodes, zooming, panning, or grouping nodes only updates `layout` metadata and never alters execution behavior.
 
 ## 2. Building a Workflow on the Canvas
@@ -35,7 +35,7 @@ Every BANYUX Flow automation is stored as a versioned `.flow` JSON document (`sc
 
 ## 4. Background & Headless Trigger Execution
 
-BANYUX Flow never installs a hidden background daemon behind your back:
+BANYUX Flow never installs a hidden background daemon:
 
 - While the BANYUX Flow desktop app is open (and not in Editor-Only mode), enabled workflows saved in `~/.local/share/banyux-flow/workflows/` automatically register their Linux `inotify` file watchers and schedule timers with zero busy-wait polling.
 - To run triggers when the GUI editor is closed, check **Allow background run (`watch-triggers`)** in Workflow Properties, save the workflow, and run:

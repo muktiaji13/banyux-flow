@@ -19,7 +19,7 @@ This document records the mandatory Stage 0 / Stage 3 audit of the **MukutistSh*
   - `mukutistsh --version` / `mukutistsh version` -> outputs `mukutistsh 0.1.0`.
   - `mukutistsh check <script.mkti>` -> validates `.mkti` block syntax and verifies required language interpreters/compilers exist on the host.
   - `mukutistsh run <script.mkti> [--timeout <SECS>] [--max-output <BYTES>] [--env-file <PATH>] [--quiet] [--json] [-- <ARGS...>]`:
-    - Without `--json`, `stream_live` is `true`: block `stdout` and `stderr` stream live to the caller as blocks execute!
+    - Without `--json`, `stream_live` is `true`: block `stdout` and `stderr` stream live to the caller as blocks execute.
     - With `--json`, `stream_live` is `false` and a summary JSON (`script`, `blocks_executed`, `had_failures`, `final_output`) prints upon completion.
   - **Built-in Native Rust Utilities in `mukutistsh`:**
     - `mukutistsh image resize <input> [--width W] [--height H] [-o <output>]`
@@ -33,7 +33,7 @@ This document records the mandatory Stage 0 / Stage 3 audit of the **MukutistSh*
 1. **Per-Node Progress & Debugger Telemetry:** `mukutistsh` knows about `@<lang>` blocks (`block_index`), not visual Flow graph node IDs, branch skips, or node-level input/output snapshots.
    - **Solution (Zero Breaking Changes to MukutistSh):** Generated `.mkti` scripts run via `mukutistsh run --quiet <artifact.mkti> -- <flow_trigger_json>` (where `stream_live = true`) and emit structured single-line JSON events prefixed with `__BANYUX_FLOW_EVENT__:` for each Flow node ID, while passing the canonical workflow state envelope (`vars`, `outputs`, `active_edges`, `error`) between polyglot `.mkti` blocks via `mukti.input()` and `mukti.emit()`.
 2. **Interactive Debug Breakpoints & Step Execution:** `mukutistsh` does not have a built-in `--debug-socket` CLI flag.
-   - **Solution:** In Debug Mode, BANYUX Flow creates a `0700` user-private session directory (`BANYUX_FLOW_DEBUG_DIR`) with a control command file/FIFO. Compiled node prologues in the `.mkti` artifact check `BANYUX_FLOW_DEBUG_DIR` for active node breakpoints or step-mode, emit `node_paused` with live input/variable state, and block cleanly on the debug gate until the user clicks **Resume**, **Step Next**, or **Stop** in BANYUX Flow. MukutistSh remains 100% the sole execution engine!
+   - **Solution:** In Debug Mode, BANYUX Flow creates a `0700` user-private session directory (`BANYUX_FLOW_DEBUG_DIR`) with a control command file/FIFO. Compiled node prologues in the `.mkti` artifact check `BANYUX_FLOW_DEBUG_DIR` for active node breakpoints or step-mode, emit `node_paused` with live input/variable state, and block cleanly on the debug gate until the user clicks **Resume**, **Step Next**, or **Stop** in BANYUX Flow. MukutistSh remains the sole execution engine.
 
 ---
 
@@ -60,8 +60,8 @@ This document records the mandatory Stage 0 / Stage 3 audit of the **MukutistSh*
   ```
 - **Environment Isolation & Secret Redaction:**
   - Spawned in its own POSIX process group (`setpgid(0, 0)`).
-  -Passes `BANYUX_FLOW_PROTO=1.0`, `BANYUX_FLOW_MUKUTISTSH_BIN=<resolved_mukutistsh_path>`, optional `BANYUX_FLOW_DEBUG_DIR=<0700_dir>`, and user-configured workflow variables.
-  - Any variable or parameter marked secret (or matching `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, `AUTH`) is redacted as `[REDACTED]` in all emitted events, UI debugger panels, and SQLite execution history!
+  - Passes `BANYUX_FLOW_PROTO=1.0`, `BANYUX_FLOW_MUKUTISTSH_BIN=<resolved_mukutistsh_path>`, optional `BANYUX_FLOW_DEBUG_DIR=<0700_dir>`, and user-configured workflow variables.
+  - Any variable or parameter marked secret (or matching `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, `AUTH`) is redacted as `[REDACTED]` in all emitted events, UI debugger panels, and SQLite execution history.
 - **Cancellation & Timeout:** Clicking **Stop** or hitting workflow timeout sends `SIGTERM` to the entire `-pgid` process group, followed after a 400ms grace window by `SIGKILL` to `-pgid`, marking active nodes `Cancelled` and reaping the child process cleanly.
 
 ### 2.3 Structured Event Protocol (`__BANYUX_FLOW_EVENT__:`)

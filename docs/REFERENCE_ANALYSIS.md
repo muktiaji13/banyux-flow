@@ -1,6 +1,6 @@
 # BANYUX Flow Reference Analysis
 
-This document records the Stage 0 product and UX analysis of four established visual automation and node-graph systems (**n8n**, **Node-RED**, **Microsoft Power Automate**, and **Blender Geometry Nodes**) to inform an original, native Linux **BANYUX Flow** (`org.banyux.Flow`) implementation.
+This document records the Stage 0 product and UX analysis of four established visual automation and node-graph systems (**n8n**, **Node-RED**, **Microsoft Power Automate**, and **Blender Geometry Nodes**) to guide the native Linux **BANYUX Flow** (`org.banyux.Flow`) implementation.
 
 No source code, visual assets, branding, or pixel layouts are copied from any reference product.
 
@@ -31,7 +31,7 @@ No source code, visual assets, branding, or pixel layouts are copied from any re
 ### 1.3 Microsoft Power Automate Desktop (`https://powerautomate.microsoft.com/`)
 - **What Makes It Useful:** Accessible, task-oriented action naming for non-programmers ("Copy File", "Create Directory", "Check Disk Space", "Archive", "Show Notification"), guided parameter forms with clear defaults, and practical desktop/file repetitive-task templates.
 - **UX Concepts Worth Learning From:**
-  - Human-readable parameter forms in the right-hand **Inspector** (dropdowns, spin controls, booleans, path fields, and inline validation errors) so ordinary Linux users never have to write code for file organization, backups, or system checks.
+  - Human-readable parameter forms in the right-hand **Inspector** (dropdowns, spin controls, booleans, path fields, and inline validation errors) so desktop users do not need to write code for file organization, backups, or system checks.
   - Ready-to-run real-world templates (Image Organizer, Download Folder Cleaner, Project Backup, Build Automation, System Check).
 - **Unsuitable Ideas for BANYUX Flow:**
   - Microsoft account sign-in gates and cloud telemetry synchronization.

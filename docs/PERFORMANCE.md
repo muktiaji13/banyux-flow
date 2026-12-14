@@ -1,6 +1,6 @@
 # BANYUX Flow Measured Performance Benchmarks
 
-All numbers in this document were measured directly on the development and target low-end hardware host without synthetic estimates or extrapolated figures.
+All numbers in this document were measured directly on the development and target low-end hardware host without estimates or extrapolation.
 
 ## 1. Test Hardware & Environment
 
