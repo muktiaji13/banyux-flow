@@ -16,8 +16,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install GTK4 dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev pkg-config
+          sudo apt-get update || sudo apt-get update --allow-releaseinfo-change || true
+          sudo apt-get install -y --no-install-recommends --fix-missing libgtk-4-dev pkg-config dpkg-dev || \
+            (sudo apt-get update && sudo apt-get install -y --no-install-recommends --fix-missing libgtk-4-dev pkg-config dpkg-dev)
       - name: Build Release & Packages
         run: |
           VER="${GITHUB_REF_NAME#v}"
