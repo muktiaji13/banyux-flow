@@ -132,4 +132,47 @@ mod tests {
             "FlowMainWindow leaked after window.close()"
         );
     }
+
+    #[test]
+    fn open_tabs_override_library_workflows_without_duplicates_and_strip_on_save() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let lib_dir = tmp.path().join("library");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+
+        let reg = flow_core::registry::NodeRegistry::with_builtins();
+        let mut disk_wf = flow_core::templates::build_telegram_bot_example(&reg);
+        disk_wf.name = "Disk Stale Copy".into();
+        let disk_path = lib_dir.join("bot.flow");
+        disk_wf.save_to_path(&disk_path).expect("save disk copy");
+
+        let mut edited_tab = disk_wf.clone();
+        edited_tab.name = "Edited Active Tab".into();
+        edited_tab.enabled = true;
+
+        let mut second_unsaved = flow_core::schema::WorkflowDocument::new_empty("Unsaved Bot");
+        second_unsaved.id = "wf_unsaved_bot".into();
+        let combined = crate::window::collect_listen_workflows(
+            &lib_dir,
+            &[edited_tab.clone(), second_unsaved],
+        );
+        assert_eq!(combined.len(), 2);
+        let found = combined
+            .iter()
+            .find(|w| w.id == "wf_example_telegram_bot")
+            .expect("missing overridden bot workflow");
+        assert_eq!(found.name, "Edited Active Tab");
+
+        // Saving with strip_export_secrets keeps stored secret values out of disk .flow JSON
+        let mut leaky = edited_tab;
+        if let Some(v) = leaky.variables.get_mut("telegram_bot_token") {
+            v.value = serde_json::json!("111222:SHOULD_NOT_BE_ON_DISK");
+        }
+        let clean = flow_core::schema::strip_export_secrets(&leaky);
+        clean.save_to_path(&disk_path).expect("save clean");
+        let reloaded = flow_core::schema::WorkflowDocument::load_from_path(&disk_path).unwrap();
+        assert_eq!(
+            reloaded.variables["telegram_bot_token"].value,
+            serde_json::json!("")
+        );
+    }
 }

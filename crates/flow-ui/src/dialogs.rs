@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -5,7 +6,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{
     Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Entry, Label, Orientation,
-    ScrolledWindow, SpinButton, TextView, Window, WrapMode,
+    ScrolledWindow, SpinButton, TextView, ToggleButton, Window, WrapMode,
 };
 
 use flow_core::config::{default_config_path, default_data_dir, FlowAppConfig};
@@ -560,6 +561,166 @@ where
     let win_cancel = win.clone();
     cancel_btn.connect_clicked(move |_| {
         win_cancel.close();
+    });
+
+    win.set_child(Some(&root));
+    win.present();
+}
+
+#[derive(Debug, Clone)]
+pub struct TokenFieldSpec {
+    pub var_name: String,
+    pub description: String,
+    pub current_value: String,
+    pub is_telegram_token: bool,
+}
+
+pub fn show_workflow_tokens_dialog<F>(
+    parent: &ApplicationWindow,
+    workflow_name: &str,
+    fields: &[TokenFieldSpec],
+    initial_bg_opt_in: bool,
+    show_bg_opt_in: bool,
+    on_save: F,
+) where
+    F: Fn(BTreeMap<String, String>, bool) + 'static,
+{
+    let win = Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .title(format!("Configure Flow Tokens - {workflow_name}"))
+        .default_width(520)
+        .default_height(360)
+        .build();
+
+    let root = GtkBox::new(Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
+
+    let hdr = Label::new(Some("CONFIGURE FLOW TOKENS & SECRETS"));
+    hdr.add_css_class("flow-section-title");
+    hdr.set_halign(Align::Start);
+    root.append(&hdr);
+
+    let has_tg = fields.iter().any(|f| f.is_telegram_token);
+    let hint_text = if has_tg {
+        "Workflow ini memakai token rahasia. Untuk Bot Telegram, ambil token dari @BotFather di Telegram lalu paste di bawah. Token disimpan terpisah di local secret store (~/.local/share/banyux-flow/secrets.json, 0600) dan otomatis dibersihkan saat export .flow."
+    } else {
+        "Isi nilai token / secret variable yang dibutuhkan workflow ini. Nilai disimpan secara lokal di secrets.json (0600) dan tidak ditulis mentah ke file .flow saat export."
+    };
+    let desc = Label::new(Some(hint_text));
+    desc.add_css_class("flow-muted");
+    desc.set_wrap(true);
+    desc.set_halign(Align::Start);
+    desc.set_xalign(0.0);
+    root.append(&desc);
+
+    let scroll = ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    let list_box = GtkBox::new(Orientation::Vertical, 10);
+
+    let mut entries: Vec<(String, Entry)> = Vec::with_capacity(fields.len());
+    for field in fields {
+        let card = GtkBox::new(Orientation::Vertical, 5);
+        card.add_css_class("flow-card");
+
+        let lbl = Label::new(Some(&format!("vars.{}", field.var_name)));
+        lbl.set_halign(Align::Start);
+        card.append(&lbl);
+
+        if !field.description.trim().is_empty() {
+            let sub = Label::new(Some(&field.description));
+            sub.add_css_class("flow-muted");
+            sub.set_wrap(true);
+            sub.set_halign(Align::Start);
+            sub.set_xalign(0.0);
+            card.append(&sub);
+        }
+
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        let entry = Entry::new();
+        entry.set_hexpand(true);
+        entry.set_visibility(false);
+        entry.set_input_purpose(gtk4::InputPurpose::Password);
+        entry.set_placeholder_text(Some(if field.is_telegram_token {
+            "123456789:AAH..."
+        } else {
+            "Masukkan token / secret..."
+        }));
+        if !field.current_value.is_empty() {
+            entry.set_text(&field.current_value);
+        }
+        row.append(&entry);
+
+        let show_btn = ToggleButton::with_label("Show");
+        {
+            let ent_cl = entry.clone();
+            show_btn.connect_toggled(move |tb| {
+                ent_cl.set_visibility(tb.is_active());
+            });
+        }
+        row.append(&show_btn);
+
+        let clear_btn = Button::with_label("Clear");
+        {
+            let ent_cl = entry.clone();
+            clear_btn.connect_clicked(move |_| {
+                ent_cl.set_text("");
+            });
+        }
+        row.append(&clear_btn);
+
+        card.append(&row);
+        list_box.append(&card);
+        entries.push((field.var_name.clone(), entry));
+    }
+
+    if fields.is_empty() {
+        let none_lbl = Label::new(Some(
+            "Workflow ini belum memiliki variable secret. Tambahkan Node Telegram atau variable bertipe secret untuk mengaturnya.",
+        ));
+        none_lbl.add_css_class("flow-muted");
+        none_lbl.set_wrap(true);
+        none_lbl.set_halign(Align::Start);
+        list_box.append(&none_lbl);
+    }
+
+    scroll.set_child(Some(&list_box));
+    root.append(&scroll);
+
+    let bg_chk = CheckButton::with_label("Allow background triggers (banyux-flow watch-triggers)");
+    bg_chk.set_active(initial_bg_opt_in);
+    if show_bg_opt_in {
+        root.append(&bg_chk);
+    }
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    btn_row.set_halign(Align::End);
+    let later_btn = Button::with_label("Later");
+    let save_btn = Button::with_label("Save Tokens");
+    save_btn.add_css_class("flow-btn-primary");
+    btn_row.append(&later_btn);
+    btn_row.append(&save_btn);
+    root.append(&btn_row);
+
+    let win_later = win.clone();
+    later_btn.connect_clicked(move |_| {
+        win_later.close();
+    });
+
+    let win_save = win.clone();
+    let entries_rc = Rc::new(entries);
+    save_btn.connect_clicked(move |_| {
+        let mut out = BTreeMap::new();
+        for (k, e) in entries_rc.iter() {
+            out.insert(k.clone(), e.text().trim().to_string());
+        }
+        let bg = bg_chk.is_active();
+        on_save(out, bg);
+        win_save.close();
     });
 
     win.set_child(Some(&root));

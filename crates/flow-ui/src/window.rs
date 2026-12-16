@@ -12,7 +12,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, DragSource, DropDown, Entry,
     EventControllerKey, FileDialog, HeaderBar, Label, Orientation, Paned, PolicyType,
-    ScrolledWindow, Separator, StringList,
+    ScrolledWindow, Separator, StringList, ToggleButton,
 };
 
 use flow_compiler::compile_workflow;
@@ -20,15 +20,19 @@ use flow_core::config::{default_config_path, FlowAppConfig};
 use flow_core::history_cmd::UndoRedoHistory;
 use flow_core::plugins::discover_plugins_in_dir;
 use flow_core::registry::NodeRegistry;
-use flow_core::schema::{CanvasGroup, Connection, WorkflowDocument};
+use flow_core::schema::{
+    is_likely_secret_key, missing_required_secrets, strip_export_secrets, CanvasGroup, Connection,
+    WorkflowDocument, WorkflowVariable,
+};
 use flow_core::templates::build_system_check;
 use flow_core::types::{NodeCategory, NodeExecStatus};
 use flow_core::validator::{validate_workflow, ValidationReport};
 use flow_runtime::discovery::{discover_mukutistsh, RuntimeStatus};
 use flow_runtime::runner::{
-    now_epoch_ms, start_workflow_execution, ActiveRunHandle, ExecutionMode, FlowEvent,
+    now_epoch_ms, start_workflow_execution_with_secrets, ActiveRunHandle, ExecutionMode, FlowEvent,
     LiveRunAggregator,
 };
+use flow_runtime::secrets::FlowSecretStore;
 use flow_runtime::store::FlowSqliteStore;
 use flow_runtime::triggers::TriggerManager;
 
@@ -36,7 +40,7 @@ use crate::canvas::{node_height, CanvasAction, FlowCanvas, NODE_WIDTH};
 use crate::debugger::{DebuggerAction, ExecutionDebuggerPanel};
 use crate::dialogs::{
     show_mkti_preview_dialog, show_runtime_setup_dialog, show_settings_dialog,
-    show_workflow_library_dialog,
+    show_workflow_library_dialog, show_workflow_tokens_dialog, TokenFieldSpec,
 };
 use crate::inspector::{InspectorAction, NodeInspector};
 use crate::style::install_app_css;
@@ -56,20 +60,25 @@ struct ActiveRunContext {
 
 pub struct FlowMainWindow {
     pub window: ApplicationWindow,
+    is_test_app: bool,
     config: RefCell<FlowAppConfig>,
     registry: Rc<RefCell<NodeRegistry>>,
     runtime_status: RefCell<RuntimeStatus>,
     store: Option<FlowSqliteStore>,
+    secret_store: FlowSecretStore,
     trigger_mgr: RefCell<Option<TriggerManager>>,
 
     active_doc: Rc<RefCell<WorkflowDocument>>,
     tabs: RefCell<Vec<TabSession>>,
     active_tab_idx: Cell<usize>,
     node_id_seq: Cell<u64>,
+    guard_listen_toggle: Cell<bool>,
 
     title_lbl: Label,
     dirty_lbl: Label,
     runtime_btn: Button,
+    bot_listen_btn: ToggleButton,
+    bot_status_lbl: Label,
     tab_strip_box: GtkBox,
     undo_btn: Button,
     redo_btn: Button,
@@ -203,6 +212,10 @@ impl FlowMainWindow {
         let open_btn = Button::with_label("Open");
         let library_btn = Button::with_label("Library");
         let save_btn = Button::with_label("Save");
+        let export_btn = Button::with_label("Export");
+        export_btn.set_tooltip_text(Some("Export clean .flow file without stored secrets"));
+        let tokens_btn = Button::with_label("Tokens");
+        tokens_btn.set_tooltip_text(Some("Configure workflow secret tokens (Telegram BotFather, API keys)"));
         let undo_btn = Button::with_label("Undo");
         undo_btn.set_sensitive(false);
         let redo_btn = Button::with_label("Redo");
@@ -217,6 +230,12 @@ impl FlowMainWindow {
         stop_btn.set_sensitive(false);
         let validate_btn = Button::with_label("Validate");
 
+        let bot_listen_btn = ToggleButton::with_label("Bot Listen");
+        bot_listen_btn.set_tooltip_text(Some("Listen for incoming Telegram bot chats via getUpdates"));
+        let bot_status_lbl = Label::new(Some("Bot: Off"));
+        bot_status_lbl.add_css_class("flow-muted");
+        bot_status_lbl.set_margin_start(4);
+
         let zoom_out_btn = Button::with_label("-");
         let zoom_reset_btn = Button::with_label("100%");
         let zoom_in_btn = Button::with_label("+");
@@ -227,6 +246,8 @@ impl FlowMainWindow {
             &open_btn,
             &library_btn,
             &save_btn,
+            &export_btn,
+            &tokens_btn,
             &undo_btn,
             &redo_btn,
         ] {
@@ -236,6 +257,9 @@ impl FlowMainWindow {
         for w in [&run_btn, &debug_btn, &stop_btn, &validate_btn] {
             toolbar.append(w);
         }
+        toolbar.append(&Separator::new(Orientation::Vertical));
+        toolbar.append(&bot_listen_btn);
+        toolbar.append(&bot_status_lbl);
         let spacer = GtkBox::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         toolbar.append(&spacer);
@@ -265,7 +289,7 @@ impl FlowMainWindow {
         left_sidebar.append(&lib_hdr);
 
         let lib_search_entry = Entry::new();
-        lib_search_entry.set_placeholder_text(Some("Search 79+ nodes..."));
+        lib_search_entry.set_placeholder_text(Some("Search 100+ nodes..."));
         lib_search_entry.set_margin_start(8);
         lib_search_entry.set_margin_end(8);
         left_sidebar.append(&lib_search_entry);
@@ -359,20 +383,30 @@ impl FlowMainWindow {
             breakpoints: BTreeSet::new(),
         };
 
+        let is_test_app = app
+            .application_id()
+            .is_some_and(|id| id.as_str().ends_with(".Test"));
+        let secret_store = FlowSecretStore::open_default();
+
         let state = Rc::new(Self {
             window: window.clone(),
+            is_test_app,
             config: RefCell::new(cfg),
             registry: registry_rc,
             runtime_status: RefCell::new(rt_status),
             store,
+            secret_store,
             trigger_mgr: RefCell::new(None),
             active_doc: active_doc_rc,
             tabs: RefCell::new(vec![initial_tab]),
             active_tab_idx: Cell::new(0),
             node_id_seq: Cell::new(100),
+            guard_listen_toggle: Cell::new(false),
             title_lbl,
             dirty_lbl,
             runtime_btn,
+            bot_listen_btn,
+            bot_status_lbl,
             tab_strip_box,
             undo_btn,
             redo_btn,
@@ -405,6 +439,8 @@ impl FlowMainWindow {
             &open_btn,
             &library_btn,
             &save_btn,
+            &export_btn,
+            &tokens_btn,
             &validate_btn,
             &zoom_out_btn,
             &zoom_reset_btn,
@@ -442,10 +478,7 @@ impl FlowMainWindow {
         // If MukutistSh is missing on launch (and user did not choose Editor-Only mode),
         // automatically open the Setup Dialog so the user can install via Cargo (`crates.io`)
         // or switch to Editor-Only mode.
-        let is_test_app = app
-            .application_id()
-            .is_some_and(|id| id.as_str().ends_with(".Test"));
-        if !is_test_app
+        if !state.is_test_app
             && !state.config.borrow().editor_only_mode
             && !state.runtime_status.borrow().is_ready()
         {
@@ -817,7 +850,8 @@ impl FlowMainWindow {
 
     pub fn save_current_to(self: &Rc<Self>, path: &Path) -> Result<(), String> {
         self.sync_active_doc_into_tab();
-        let doc = self.active_doc.borrow().clone();
+        let raw_doc = self.active_doc.borrow().clone();
+        let doc = strip_export_secrets(&raw_doc);
         doc.save_to_path(path)?;
 
         let idx = self.active_tab_idx.get();
@@ -848,6 +882,7 @@ impl FlowMainWindow {
         file_path: Option<PathBuf>,
     ) {
         self.sync_active_doc_into_tab();
+        let check_doc = doc.clone();
         let new_idx = {
             let mut tabs = self.tabs.borrow_mut();
             tabs.push(TabSession {
@@ -860,6 +895,19 @@ impl FlowMainWindow {
             tabs.len() - 1
         };
         self.switch_to_tab(new_idx);
+        self.start_or_sync_triggers();
+        if !self.is_test_app {
+            let stored = self.secret_store.secrets_for_workflow(&check_doc.id);
+            let missing = missing_required_secrets(&check_doc, &stored);
+            if !missing.is_empty() {
+                let st_w = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(st) = st_w.upgrade() {
+                        st.open_tokens_dialog_for_doc(&check_doc, true, |_| {});
+                    }
+                });
+            }
+        }
     }
 
     fn switch_to_tab(self: &Rc<Self>, target_idx: usize) {
@@ -1065,6 +1113,25 @@ impl FlowMainWindow {
         }
 
         let doc = self.active_doc.borrow().clone();
+        let stored_vars = self.secret_store.secrets_for_workflow(&doc.id);
+        let missing = missing_required_secrets(&doc, &stored_vars);
+        if !missing.is_empty() {
+            if self.is_test_app {
+                return Err(format!(
+                    "Workflow is missing required secret token `{}`",
+                    missing[0].var_name
+                ));
+            }
+            self.status_left_lbl
+                .set_text("Configure required secret token(s) to continue Run");
+            self.open_tokens_dialog_for_doc(&doc, true, move |st| {
+                if let Err(err) = st.start_run(debug_mode) {
+                    st.status_left_lbl.set_text(&err);
+                }
+            });
+            return Ok(());
+        }
+
         let bps = self.canvas.breakpoints();
         let mode = if debug_mode {
             ExecutionMode::Debug {
@@ -1093,7 +1160,15 @@ impl FlowMainWindow {
 
         let handle = {
             let reg = self.registry.borrow();
-            start_workflow_execution(&doc, &reg, &rt_info, &artifacts_dir, mode, Some(wake_cb))?
+            start_workflow_execution_with_secrets(
+                &doc,
+                &reg,
+                &rt_info,
+                &artifacts_dir,
+                mode,
+                Some(wake_cb),
+                Some(&self.secret_store),
+            )?
         };
 
         let mut aggregator = LiveRunAggregator::new(
@@ -1252,6 +1327,7 @@ impl FlowMainWindow {
             if let Some(mut mgr) = self.trigger_mgr.borrow_mut().take() {
                 mgr.shutdown();
             }
+            self.refresh_bot_status_ui();
             return;
         }
         let rt_opt = self.runtime_status.borrow().ready_info().cloned();
@@ -1276,24 +1352,267 @@ impl FlowMainWindow {
             }
         }
 
-        // Collect enabled saved workflows from library dir
-        let mut enabled_wfs = Vec::new();
+        self.sync_active_doc_into_tab();
         let lib_dir = PathBuf::from(&cfg.library_dir);
-        if let Ok(rd) = fs::read_dir(&lib_dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("flow") {
-                    if let Ok(doc) = WorkflowDocument::load_from_path(&p) {
-                        if doc.enabled {
-                            enabled_wfs.push(doc);
+        let open_docs: Vec<WorkflowDocument> =
+            self.tabs.borrow().iter().map(|t| t.doc.clone()).collect();
+        let enabled_wfs = collect_listen_workflows(&lib_dir, &open_docs);
+        if let Some(ref mgr) = *self.trigger_mgr.borrow() {
+            mgr.set_telegram_enabled(self.bot_listen_btn.is_active());
+            mgr.sync_workflows(&enabled_wfs);
+        }
+        self.refresh_bot_status_ui();
+    }
+
+    fn refresh_bot_status_ui(&self) {
+        if !self.bot_listen_btn.is_active() {
+            self.bot_status_lbl.set_text("Bot: Off");
+            return;
+        }
+        let st_opt = self
+            .trigger_mgr
+            .borrow()
+            .as_ref()
+            .map(|mgr| mgr.telegram_status());
+        let Some(st) = st_opt else {
+            self.bot_status_lbl.set_text("Bot: Inactive");
+            return;
+        };
+        let label = if let Some(ref err) = st.last_error {
+            format!("Bot Err: {}", err.chars().take(36).collect::<String>())
+        } else if st.missing_token_workflows.is_empty() {
+            format!("Bot Listen: {} active", st.active_pollers)
+        } else {
+            format!(
+                "Bot Listen: {} active ({} need token)",
+                st.active_pollers,
+                st.missing_token_workflows.len()
+            )
+        };
+        self.bot_status_lbl.set_text(&label);
+    }
+
+    fn open_tokens_dialog_for_doc<F>(
+        self: &Rc<Self>,
+        target_doc: &WorkflowDocument,
+        only_missing: bool,
+        after_save: F,
+    ) where
+        F: Fn(&Rc<Self>) + 'static,
+    {
+        let stored = self.secret_store.secrets_for_workflow(&target_doc.id);
+        let missing = missing_required_secrets(target_doc, &stored);
+        let has_tg = target_doc
+            .nodes
+            .iter()
+            .any(|n| n.type_id == "trigger.telegram_message" || n.type_id.starts_with("telegram."))
+            || missing.iter().any(|m| m.is_telegram_token);
+
+        let mut fields: Vec<TokenFieldSpec> = Vec::new();
+        let mut seen = BTreeSet::new();
+        if only_missing {
+            for m in missing {
+                seen.insert(m.var_name.clone());
+                fields.push(TokenFieldSpec {
+                    current_value: stored.get(&m.var_name).cloned().unwrap_or_default(),
+                    var_name: m.var_name,
+                    description: m.description,
+                    is_telegram_token: m.is_telegram_token,
+                });
+            }
+        } else {
+            for (k, v) in &target_doc.variables {
+                if v.secret || is_likely_secret_key(k) {
+                    let cur = stored
+                        .get(k)
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| v.value.as_str().unwrap_or("").to_string());
+                    let is_tg = k.to_ascii_uppercase().contains("TELEGRAM")
+                        || k.eq_ignore_ascii_case("BOT_TOKEN")
+                        || has_tg;
+                    seen.insert(k.clone());
+                    fields.push(TokenFieldSpec {
+                        var_name: k.clone(),
+                        description: if v.description.is_empty() && is_tg {
+                            "Telegram Bot Token dari @BotFather".into()
+                        } else {
+                            v.description.clone()
+                        },
+                        current_value: cur,
+                        is_telegram_token: is_tg,
+                    });
+                }
+            }
+            for m in missing {
+                if seen.insert(m.var_name.clone()) {
+                    fields.push(TokenFieldSpec {
+                        current_value: stored.get(&m.var_name).cloned().unwrap_or_default(),
+                        var_name: m.var_name,
+                        description: m.description,
+                        is_telegram_token: m.is_telegram_token,
+                    });
+                }
+            }
+            if fields.is_empty() && has_tg {
+                fields.push(TokenFieldSpec {
+                    var_name: "telegram_bot_token".into(),
+                    description: "Telegram Bot Token dari @BotFather".into(),
+                    current_value: stored
+                        .get("telegram_bot_token")
+                        .cloned()
+                        .unwrap_or_default(),
+                    is_telegram_token: true,
+                });
+            }
+        }
+
+        let initial_bg = target_doc.settings.allow_background_execution || has_tg;
+        let doc_id = target_doc.id.clone();
+        let st_w = Rc::downgrade(self);
+        show_workflow_tokens_dialog(
+            &self.window,
+            &target_doc.name,
+            &fields,
+            initial_bg,
+            has_tg,
+            move |saved_map, bg_enabled| {
+                let Some(st) = st_w.upgrade() else {
+                    return;
+                };
+                if let Err(e) = st.secret_store.set_workflow_secrets(&doc_id, &saved_map) {
+                    st.status_left_lbl
+                        .set_text(&format!("Failed saving tokens: {e}"));
+                    return;
+                }
+                let update_doc = |d: &mut WorkflowDocument| {
+                    for k in saved_map.keys() {
+                        if !d.variables.contains_key(k) {
+                            d.variables.insert(
+                                k.clone(),
+                                WorkflowVariable {
+                                    value: serde_json::json!(""),
+                                    secret: true,
+                                    description: "Telegram Bot Token dari @BotFather".into(),
+                                },
+                            );
+                        }
+                    }
+                    if has_tg {
+                        d.settings.allow_background_execution = bg_enabled;
+                        for n in &mut d.nodes {
+                            if n.type_id == "trigger.telegram_message"
+                                || n.type_id.starts_with("telegram.")
+                            {
+                                let cur = n
+                                    .params
+                                    .get("bot_token")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim();
+                                if cur.is_empty() {
+                                    let primary_var = saved_map
+                                        .keys()
+                                        .next()
+                                        .map(String::as_str)
+                                        .unwrap_or("telegram_bot_token");
+                                    n.params.insert(
+                                        "bot_token".into(),
+                                        serde_json::json!(format!("{{{{vars.{primary_var}}}}}")),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                };
+                {
+                    let mut active = st.active_doc.borrow_mut();
+                    if active.id == doc_id {
+                        update_doc(&mut active);
+                    }
+                }
+                {
+                    let mut tabs = st.tabs.borrow_mut();
+                    for t in tabs.iter_mut() {
+                        if t.doc.id == doc_id {
+                            update_doc(&mut t.doc);
+                            t.dirty = true;
                         }
                     }
                 }
+                st.refresh_header_and_status();
+                st.start_or_sync_triggers();
+                st.status_left_lbl
+                    .set_text("Workflow token(s) saved locally in secrets.json (0600)");
+                after_save(&st);
+            },
+        );
+    }
+
+    fn handle_bot_listen_toggled(self: &Rc<Self>) {
+        if self.guard_listen_toggle.get() {
+            return;
+        }
+        let active = self.bot_listen_btn.is_active();
+        if !active {
+            self.start_or_sync_triggers();
+            self.status_left_lbl.set_text("Telegram Bot Listener stopped.");
+            return;
+        }
+
+        self.sync_active_doc_into_tab();
+        let lib_dir = PathBuf::from(&self.config.borrow().library_dir);
+        let open_docs: Vec<WorkflowDocument> =
+            self.tabs.borrow().iter().map(|t| t.doc.clone()).collect();
+        let wfs = collect_listen_workflows(&lib_dir, &open_docs);
+
+        let mut ready_count = 0usize;
+        let mut first_missing: Option<WorkflowDocument> = None;
+        for wf in &wfs {
+            let has_tg = wf
+                .nodes
+                .iter()
+                .any(|n| n.type_id == "trigger.telegram_message");
+            if !wf.enabled || !has_tg {
+                continue;
+            }
+            let stored = self.secret_store.secrets_for_workflow(&wf.id);
+            let miss = missing_required_secrets(wf, &stored);
+            if miss.is_empty() {
+                ready_count += 1;
+            } else if first_missing.is_none() {
+                first_missing = Some(wf.clone());
             }
         }
-        if let Some(ref mgr) = *self.trigger_mgr.borrow() {
-            mgr.sync_workflows(&enabled_wfs);
+
+        if ready_count == 0 {
+            if let Some(target) = first_missing {
+                self.guard_listen_toggle.set(true);
+                self.bot_listen_btn.set_active(false);
+                self.guard_listen_toggle.set(false);
+                self.refresh_bot_status_ui();
+                self.open_tokens_dialog_for_doc(&target, true, |st| {
+                    st.bot_listen_btn.set_active(true);
+                });
+                return;
+            }
         }
+
+        self.start_or_sync_triggers();
+        let st_weak = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(600), move || {
+            if let Some(st) = st_weak.upgrade() {
+                if st.bot_listen_btn.is_active() {
+                    st.refresh_bot_status_ui();
+                    glib::ControlFlow::Continue
+                } else {
+                    st.refresh_bot_status_ui();
+                    glib::ControlFlow::Break
+                }
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1304,6 +1623,8 @@ impl FlowMainWindow {
         open_btn: &Button,
         library_btn: &Button,
         save_btn: &Button,
+        export_btn: &Button,
+        tokens_btn: &Button,
         validate_btn: &Button,
         zoom_out_btn: &Button,
         zoom_reset_btn: &Button,
@@ -1553,6 +1874,51 @@ impl FlowMainWindow {
                 }
             });
         }
+        {
+            let st_w = Rc::downgrade(self);
+            export_btn.connect_clicked(move |_| {
+                let Some(st) = st_w.upgrade() else {
+                    return;
+                };
+                let dlg = FileDialog::builder()
+                    .title("Export Clean .flow (Secrets Stripped)")
+                    .initial_name(format!("{}.flow", st.active_doc.borrow().id))
+                    .build();
+                let st_cl = st_w.clone();
+                dlg.save(Some(&st.window), gio::Cancellable::NONE, move |res| {
+                    if let (Some(st_inner), Ok(file)) = (st_cl.upgrade(), res) {
+                        if let Some(path) = file.path() {
+                            st_inner.sync_active_doc_into_tab();
+                            let clean = strip_export_secrets(&st_inner.active_doc.borrow());
+                            match clean.save_to_path(&path) {
+                                Ok(()) => st_inner.status_left_lbl.set_text(&format!(
+                                    "Exported clean .flow (secrets stripped) to {}",
+                                    path.display()
+                                )),
+                                Err(e) => st_inner.status_left_lbl.set_text(&e),
+                            }
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let st_w = Rc::downgrade(self);
+            tokens_btn.connect_clicked(move |_| {
+                if let Some(st) = st_w.upgrade() {
+                    let doc = st.active_doc.borrow().clone();
+                    st.open_tokens_dialog_for_doc(&doc, false, |_| {});
+                }
+            });
+        }
+        {
+            let st_w = Rc::downgrade(self);
+            self.bot_listen_btn.connect_toggled(move |_| {
+                if let Some(st) = st_w.upgrade() {
+                    st.handle_bot_listen_toggled();
+                }
+            });
+        }
 
         {
             let st_w = Rc::downgrade(self);
@@ -1778,4 +2144,31 @@ impl FlowMainWindow {
             self.status_left_lbl.set_text(&e);
         }
     }
+}
+
+pub fn collect_listen_workflows(
+    library_dir: &Path,
+    open_tabs: &[WorkflowDocument],
+) -> Vec<WorkflowDocument> {
+    let mut map: BTreeMap<String, WorkflowDocument> = BTreeMap::new();
+    if let Ok(rd) = fs::read_dir(library_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("flow") {
+                if let Ok(doc) = WorkflowDocument::load_from_path(&p) {
+                    if doc.enabled {
+                        map.insert(doc.id.clone(), doc);
+                    }
+                }
+            }
+        }
+    }
+    for tab in open_tabs {
+        if tab.enabled {
+            map.insert(tab.id.clone(), tab.clone());
+        } else {
+            map.remove(&tab.id);
+        }
+    }
+    map.into_values().collect()
 }
