@@ -431,11 +431,12 @@ _FLOW_WF_ID = "wf"
 def _now_ms():
     return int(time.time() * 1000)
 
+def _redact_bot_urls(text):
+    return re.sub(r'/bot(\d+:[A-Za-z0-9_-]+)', '/bot[REDACTED]', str(text))
+
 def _redact_obj(val):
-    if not _FLOW_SECRETS:
-        return val
     if isinstance(val, str):
-        out = val
+        out = _redact_bot_urls(val)
         for sec in _FLOW_SECRETS:
             if sec and sec in out:
                 out = out.replace(sec, "[REDACTED]")
@@ -447,6 +448,83 @@ def _redact_obj(val):
     if isinstance(val, tuple):
         return tuple(_redact_obj(v) for v in val)
     return val
+
+def _extract_dot_path(current, path_str):
+    trimmed = str(path_str or "").strip()
+    if not trimmed:
+        return current
+    cur = current
+    for seg in trimmed.split("."):
+        if isinstance(cur, dict):
+            if seg not in cur:
+                return None
+            cur = cur[seg]
+        elif isinstance(cur, list):
+            try:
+                idx = int(seg)
+                cur = cur[idx]
+            except Exception:
+                return None
+        else:
+            return None
+    return cur
+
+def _display_tpl_val(val):
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (dict, list)):
+        return json.dumps(val, ensure_ascii=False, default=str)
+    return str(val)
+
+def _resolve_flow_template(raw_text, inputs, state, default_input=None):
+    txt = "" if raw_text is None else str(raw_text)
+    if "{input}" in txt:
+        txt = txt.replace("{input}", "" if default_input is None else _display_tpl_val(default_input))
+    if "{{" not in txt:
+        return txt
+    def _repl(match):
+        expr = match.group(1).strip()
+        if not expr:
+            return ""
+        if expr.startswith("vars."):
+            val = _extract_dot_path(state.get("vars", {}), expr[5:])
+            return _display_tpl_val(val)
+        if expr.startswith("prev."):
+            sub = expr[5:]
+            last_out = state.get("last_output")
+            if isinstance(last_out, dict):
+                val = _extract_dot_path(last_out, sub)
+                if val is not None:
+                    return _display_tpl_val(val)
+            first = _first_in(inputs)
+            if isinstance(first, dict):
+                val = _extract_dot_path(first, sub)
+                if val is not None:
+                    return _display_tpl_val(val)
+            if sub == "output":
+                return _display_tpl_val(first if first is not None else last_out)
+            return ""
+        if "." in expr:
+            nid, rest = expr.split(".", 1)
+            node_out = state.get("outputs", {}).get(nid)
+            val = _extract_dot_path(node_out, rest)
+            return _display_tpl_val(val)
+        val = _extract_dot_path(state.get("outputs", {}), expr)
+        return _display_tpl_val(val)
+    return re.sub(r"\{\{([^}]+)\}\}", _repl, txt)
+
+def _parse_telegram_command(raw_text):
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return "", ""
+    parts = txt.split(None, 1)
+    if parts[0].startswith("/"):
+        cmd = parts[0].split("@", 1)[0].lower()
+        args = parts[1].strip() if len(parts) > 1 else ""
+        return cmd, args
+    return "", txt
 
 class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -461,9 +539,39 @@ def _http_open_safe(url, method="GET", headers=None, data_bytes=None, timeout_se
         raise ValueError(f"Disallowed HTTP URL scheme `{scheme}` (only http/https supported)")
     req = urllib.request.Request(url, data=data_bytes, headers=headers or {}, method=method)
     opener = urllib.request.build_opener(_SafeHttpRedirectHandler())
-    with opener.open(req, timeout=max(1.0, float(timeout_secs))) as resp:
-        raw_b = resp.read(1024 * 1024).decode("utf-8", errors="replace")
-        return resp.status, raw_b
+    try:
+        with opener.open(req, timeout=max(1.0, float(timeout_secs))) as resp:
+            raw_b = resp.read(1024 * 1024).decode("utf-8", errors="replace")
+            return resp.status, raw_b
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read(64 * 1024).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        raise RuntimeError(_redact_bot_urls(f"HTTP {exc.code}: {err_body or exc.reason}")) from None
+    except Exception as exc:
+        raise RuntimeError(_redact_bot_urls(str(exc))) from None
+
+def _tg_api_request(token, method_name, body_bytes, content_type, timeout_secs=20.0):
+    tok = str(token or "").strip()
+    if not tok:
+        raise ValueError("Missing Telegram bot_token")
+    base = os.environ.get("BANYUX_FLOW_TELEGRAM_API_BASE", "https://api.telegram.org").strip().rstrip("/")
+    url = f"{base}/bot{tok}/{method_name}"
+    headers = {"User-Agent": "BANYUX-Flow/0.1.2", "Content-Type": content_type}
+    code, raw_b = _http_open_safe(url, method="POST", headers=headers, data_bytes=body_bytes, timeout_secs=timeout_secs)
+    try:
+        parsed = json.loads(raw_b)
+    except Exception:
+        raise RuntimeError(f"Invalid Telegram API JSON response (HTTP {code})")
+    if not isinstance(parsed, dict) or not parsed.get("ok"):
+        desc = parsed.get("description", "Telegram API rejected request") if isinstance(parsed, dict) else "Invalid response"
+        ecode = parsed.get("error_code", code) if isinstance(parsed, dict) else code
+        raise RuntimeError(_redact_bot_urls(f"Telegram API error {ecode}: {desc}"))
+    res_obj = parsed.get("result", {})
+    msg_id = int(res_obj.get("message_id", 0)) if isinstance(res_obj, dict) else 0
+    return {"message_id": msg_id, "ok": True, "response": parsed}, ["message_id", "ok", "response"]
 
 def _flow_stash_path():
     env_p = os.environ.get("BANYUX_FLOW_STATE_STASH", "").strip()
@@ -650,6 +758,36 @@ def _exec_single_node(node, inputs, state):
         return {"trigger": True, "file": f_path, "event_kind": ev_k}, ["trigger", "file", "event_kind"]
     if ntype == "trigger.system_event":
         return {"trigger": True, "event": tctx or {"type": p.get("event_type", "mount_changed")}}, ["trigger", "event"]
+    if ntype == "trigger.telegram_message":
+        text = str(tctx.get("text") if tctx.get("text") is not None else p.get("sample_text", ""))
+        chat_id = str(tctx.get("chat_id") if tctx.get("chat_id") is not None else p.get("sample_chat_id", ""))
+        cmd, args = _parse_telegram_command(text)
+        user_id = str(tctx.get("user_id", ""))
+        username = str(tctx.get("username", ""))
+        first_name = str(tctx.get("first_name", ""))
+        msg_id = int(tctx.get("message_id", 0) or 0)
+        msg_obj = {
+            "text": text,
+            "command": cmd,
+            "args": args,
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "username": username,
+            "first_name": first_name,
+            "message_id": msg_id,
+        }
+        return {
+            "trigger": True,
+            "text": text,
+            "command": cmd,
+            "args": args,
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "username": username,
+            "first_name": first_name,
+            "message_id": msg_id,
+            "message": msg_obj,
+        }, ["trigger", "text", "command", "args", "chat_id", "user_id", "username", "first_name", "message_id", "message"]
 
     # 2. Files
     if ntype == "file.read":
@@ -1328,18 +1466,18 @@ def _exec_single_node(node, inputs, state):
         return {"online": any_up, "interfaces": ifaces}, ["online", "interfaces"]
 
     if ntype == "system.http_request":
-        url = str(p.get("url", "")).strip()
+        url = _resolve_flow_template(p.get("url", ""), inputs, state).strip()
         method = str(p.get("method", "GET")).upper()
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             raise ValueError(f"Unsupported HTTP method: {method}")
         headers = {"User-Agent": "BANYUX-Flow/0.1.0"}
-        extra_raw = str(p.get("headers", "{}")).strip() or "{}"
+        extra_raw = _resolve_flow_template(p.get("headers", "{}"), inputs, state).strip() or "{}"
         extra_h = json.loads(extra_raw)
         if not isinstance(extra_h, dict):
             raise ValueError("HTTP headers must be a JSON object")
         for hk, hv in extra_h.items():
             headers[str(hk)] = str(hv)
-        tok = str(p.get("auth_token", "")).strip()
+        tok = _resolve_flow_template(p.get("auth_token", ""), inputs, state).strip()
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         data_bytes = None
@@ -1369,9 +1507,9 @@ def _exec_single_node(node, inputs, state):
         return {"value": os.environ.get(k, str(p.get("default_val", "")))}, ["value"]
 
     if ntype == "notify.desktop":
-        title = str(p.get("title", "BANYUX Flow"))
+        title = _resolve_flow_template(p.get("title", "BANYUX Flow"), inputs, state, _first_in(inputs, "message"))
         in_val = _first_in(inputs, "message")
-        body = str(p.get("body", "{input}")).replace("{input}", "" if in_val is None else str(in_val))
+        body = _resolve_flow_template(p.get("body", "{input}"), inputs, state, in_val)
         _flow_emit_event({"event": "node_log", "node_id": node["id"], "level": "info", "message": f"[Notification] {title}: {body}"})
         sent = False
         if shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
@@ -1383,7 +1521,7 @@ def _exec_single_node(node, inputs, state):
         return {"sent": sent}, ["sent"]
 
     if ntype == "notify.completed":
-        msg = str(p.get("summary_msg", "Completed"))
+        msg = _resolve_flow_template(p.get("summary_msg", "Completed"), inputs, state, _first_in(inputs, "result"))
         res = {"summary": msg, "result": _first_in(inputs, "result")}
         _flow_emit_event({"event": "node_log", "node_id": node["id"], "level": "info", "message": msg})
         return {"summary": res}, ["summary"]
@@ -1393,13 +1531,13 @@ def _exec_single_node(node, inputs, state):
 
     if ntype == "notify.log":
         in_val = _first_in(inputs, "data")
-        msg = str(p.get("message", "{input}")).replace("{input}", "" if in_val is None else str(in_val))
+        msg = _resolve_flow_template(p.get("message", "{input}"), inputs, state, in_val)
         _flow_emit_event({"event": "node_log", "node_id": node["id"], "level": p.get("level", "info"), "message": msg})
         return {"passthrough": in_val}, ["passthrough"]
 
     if ntype == "notify.dialog":
         in_val = _first_in(inputs, "in")
-        body = str(p.get("text", "{input}")).replace("{input}", "" if in_val is None else str(in_val))
+        body = _resolve_flow_template(p.get("text", "{input}"), inputs, state, in_val)
         _flow_emit_event({"event": "ui_dialog", "node_id": node["id"], "title": p.get("title", "Notice"), "body": body})
         return {"out": in_val}, ["out"]
 
@@ -1416,11 +1554,11 @@ def _exec_single_node(node, inputs, state):
         return {"report_file": out_p}, ["report_file"]
 
     if ntype == "notify.webhook":
-        url = str(p.get("url", "")).strip()
+        url = _resolve_flow_template(p.get("url", ""), inputs, state).strip()
         preset = str(p.get("preset", "custom")).strip().lower()
         in_val = _first_in(inputs, "message")
-        msg = str(p.get("message", "{input}")).replace("{input}", "" if in_val is None else str(in_val))
-        extra_raw = str(p.get("extra_json", "{}")).strip() or "{}"
+        msg = _resolve_flow_template(p.get("message", "{input}"), inputs, state, in_val)
+        extra_raw = _resolve_flow_template(p.get("extra_json", "{}"), inputs, state).strip() or "{}"
         extra = json.loads(extra_raw)
         if not isinstance(extra, dict):
             raise ValueError("extra_json must be a JSON object")
@@ -1436,7 +1574,7 @@ def _exec_single_node(node, inputs, state):
             body_obj = {"message": msg, "workflow_id": _FLOW_WF_ID, "data": in_val}
         body_obj.update(extra)
         headers = {"User-Agent": "BANYUX-Flow/0.1.0", "Content-Type": "application/json"}
-        tok = str(p.get("secret_token", "")).strip()
+        tok = _resolve_flow_template(p.get("secret_token", ""), inputs, state).strip()
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         code, raw_b = _http_open_safe(url, method="POST", headers=headers, data_bytes=json.dumps(body_obj).encode("utf-8"), timeout_secs=10.0)
@@ -1445,6 +1583,53 @@ def _exec_single_node(node, inputs, state):
         except Exception:
             parsed_b = raw_b
         return {"status": code, "response": parsed_b}, ["status", "response"]
+
+    if ntype == "telegram.send_message":
+        tok = _resolve_flow_template(p.get("bot_token", "{{vars.telegram_bot_token}}"), inputs, state).strip()
+        raw_chat = inputs.get("chat_id") if inputs.get("chat_id") is not None else p.get("chat_id", "")
+        chat_id = _resolve_flow_template(raw_chat, inputs, state).strip()
+        if not chat_id:
+            raise ValueError("Telegram chat_id is empty (fill sample_chat_id for manual tests or connect Bot Listen chat_id)")
+        raw_text = inputs.get("text") if inputs.get("text") is not None else p.get("text", "")
+        msg_text = _resolve_flow_template(raw_text, inputs, state, _first_in(inputs, "in"))
+        if not msg_text.strip():
+            raise ValueError("Telegram message text is empty")
+        payload = {"chat_id": chat_id, "text": msg_text}
+        reply_to = _resolve_flow_template(p.get("reply_to_message_id", ""), inputs, state).strip()
+        if reply_to and reply_to.isdigit():
+            payload["reply_to_message_id"] = int(reply_to)
+        parse_mode = str(p.get("parse_mode", "")).strip()
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        return _tg_api_request(tok, "sendMessage", json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+
+    if ntype == "telegram.send_document":
+        tok = _resolve_flow_template(p.get("bot_token", "{{vars.telegram_bot_token}}"), inputs, state).strip()
+        chat_id = _resolve_flow_template(p.get("chat_id", ""), inputs, state).strip()
+        if not chat_id:
+            raise ValueError("Telegram chat_id is empty")
+        raw_fp = inputs.get("file") if inputs.get("file") is not None else _resolve_flow_template(p.get("file_path", ""), inputs, state)
+        fp = _expand_path(raw_fp)
+        if not fp or not os.path.isfile(fp):
+            raise FileNotFoundError(f"Telegram send_document target file not found: {fp}")
+        max_bytes = 50 * 1024 * 1024
+        if os.path.getsize(fp) > max_bytes:
+            raise ValueError("Document exceeds 50 MiB Telegram Bot API upload limit")
+        caption = _resolve_flow_template(p.get("caption", ""), inputs, state, _first_in(inputs, "in"))
+        fname = os.path.basename(fp) or "document.bin"
+        safe_fname = fname.replace('"', "_").replace("\r", "").replace("\n", "")
+        with open(fp, "rb") as f:
+            file_bytes = f.read()
+        boundary = f"BANYUXFlowBoundary{int(time.time() * 1000)}"
+        parts = []
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode("utf-8"))
+        if caption:
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode("utf-8"))
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{safe_fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode("utf-8"))
+        parts.append(file_bytes)
+        parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        body_bytes = b"".join(parts)
+        return _tg_api_request(tok, "sendDocument", body_bytes, f"multipart/form-data; boundary={boundary}", timeout_secs=60.0)
 
     raise RuntimeError(f"Unhandled node type `{ntype}`")
 
@@ -1474,6 +1659,7 @@ def _flow_run_batch(nodes, connections, state):
                 outputs, active_ports = _exec_single_node(node, inputs, state)
                 dur = max(0, _now_ms() - t0)
                 state["outputs"][nid] = outputs
+                state["last_output"] = outputs
                 for ap in active_ports:
                     state["port_active"][f"{nid}:{ap}"] = True
                 _flow_emit_event({
@@ -1617,7 +1803,7 @@ mod tests {
     fn compiles_all_example_templates_and_passes_mukutistsh_check() {
         let reg = NodeRegistry::with_builtins();
         let templates = all_example_workflows();
-        assert_eq!(templates.len(), 8);
+        assert_eq!(templates.len(), 9);
 
         let Ok(tmp) = tempfile::tempdir() else {
             panic!("tempdir failed");
@@ -1778,5 +1964,227 @@ mod tests {
         let compiled = compile_workflow(&wf, &reg).expect("integration workflow compiles");
         assert!(compiled.mkti_source.contains("_SafeHttpRedirectHandler"));
         assert!(compiled.mkti_source.contains("redirect_stdout"));
+    }
+
+    fn spawn_single_mock_http(
+        status_line: &str,
+        body_json: &str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock http");
+        listener.set_nonblocking(true).expect("nonblocking mock http");
+        let port = listener.local_addr().unwrap().port();
+        let st = status_line.to_string();
+        let body = body_json.to_string();
+        let handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return "MOCK_TIMEOUT_NO_CONNECTION".to_string();
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    Err(e) => panic!("accept err: {e}"),
+                }
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut content_len = 0usize;
+            let mut header_end = None;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_txt = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_txt.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_len {
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {st}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    fn run_compiled_python_batch(
+        mkti_source: &str,
+        trigger_ctx_json: Option<&str>,
+        api_base: Option<&str>,
+    ) -> std::process::Output {
+        let start = mkti_source
+            .find("@python\n")
+            .expect("missing @python start")
+            + "@python\n".len();
+        let end = mkti_source[start..]
+            .find("\n@end")
+            .expect("missing @end");
+        let py_body = &mkti_source[start..start + end];
+        let mut script = String::from(
+            "import sys\nclass _Mukti:\n    def args(self): return sys.argv[1:]\n    def input(self): return None\n    def emit(self, x): pass\nmukti = _Mukti()\n",
+        );
+        script.push_str(py_body);
+        let mut cmd = Command::new("python3");
+        cmd.arg("-c").arg(&script);
+        if let Some(ctx) = trigger_ctx_json {
+            cmd.arg(ctx);
+        }
+        if let Some(base) = api_base {
+            cmd.env("BANYUX_FLOW_TELEGRAM_API_BASE", base);
+        }
+        cmd.output().expect("execute compiled python")
+    }
+
+    #[test]
+    fn compiles_and_runs_telegram_trigger_to_reply_and_normalizes_commands() {
+        let reg = NodeRegistry::with_builtins();
+        let mut wf = flow_core::templates::build_telegram_bot_example(&reg);
+        wf.variables.get_mut("telegram_bot_token").unwrap().value =
+            serde_json::json!("123456:ABC_SECRET_TOK");
+
+        let compiled = compile_workflow(&wf, &reg).expect("compiles");
+        let (base_url, srv) = spawn_single_mock_http(
+            "200 OK",
+            r#"{"ok":true,"result":{"message_id":777,"chat":{"id":4242}}}"#,
+        );
+        let ctx_json = serde_json::json!({
+            "source": "telegram",
+            "text": "/Status@banyux_test_bot  uptime halo \u{1F680}",
+            "chat_id": "4242",
+            "user_id": "99",
+            "username": "mukti_dev",
+            "first_name": "Mukti",
+            "message_id": 55
+        })
+        .to_string();
+
+        let out = run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+        assert!(stdout.contains("\"command\": \"/status\""), "stdout={stdout}");
+        assert!(stdout.contains("\"args\": \"uptime halo"), "stdout={stdout}");
+
+        let captured_req = srv.join().expect("mock server thread");
+        assert!(captured_req.starts_with("POST /bot[REDACTED]") == false);
+        assert!(captured_req.contains("POST /bot123456:ABC_SECRET_TOK/sendMessage"));
+        assert!(captured_req.contains("\"chat_id\": \"4242\""));
+        assert!(captured_req.contains("BANYUX Bot aktif!"));
+    }
+
+    #[test]
+    fn telegram_send_fails_cleanly_on_empty_chat_or_http_401_and_redacts_token() {
+        let reg = NodeRegistry::with_builtins();
+        let mut wf = flow_core::templates::build_telegram_bot_example(&reg);
+        wf.variables.get_mut("telegram_bot_token").unwrap().value =
+            serde_json::json!("998877:SUPER_PRIVATE_BOT_TOK");
+
+        // 1. Empty sample_chat_id during manual run must fail cleanly
+        let compiled_empty = compile_workflow(&wf, &reg).expect("compiles");
+        let out_empty = run_compiled_python_batch(&compiled_empty.mkti_source, None, None);
+        assert!(!out_empty.status.success(), "expected empty chat_id to fail");
+        let combined_empty = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out_empty.stdout),
+            String::from_utf8_lossy(&out_empty.stderr)
+        );
+        assert!(!combined_empty.contains("998877:SUPER_PRIVATE_BOT_TOK"));
+
+        // 2. HTTP 401 rejection fails node and redacts token in logs/errors
+        wf.nodes[0]
+            .params
+            .insert("sample_chat_id".into(), serde_json::json!("4242"));
+        let compiled_401 = compile_workflow(&wf, &reg).expect("compiles");
+        let (base_url, srv) = spawn_single_mock_http(
+            "401 Unauthorized",
+            r#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#,
+        );
+        let out_401 = run_compiled_python_batch(&compiled_401.mkti_source, None, Some(&base_url));
+        let _ = srv.join();
+        assert!(!out_401.status.success(), "expected HTTP 401 to fail node");
+        let combined_401 = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out_401.stdout),
+            String::from_utf8_lossy(&out_401.stderr)
+        );
+        assert!(combined_401.contains("Unauthorized") || combined_401.contains("401"));
+        assert!(
+            !combined_401.contains("998877:SUPER_PRIVATE_BOT_TOK"),
+            "bot token leaked in output: {combined_401}"
+        );
+    }
+
+    #[test]
+    fn telegram_send_document_uploads_multipart_file() {
+        let reg = NodeRegistry::with_builtins();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file_p = tmp.path().join("report.txt");
+        fs::write(&file_p, "halo laporan banyux").expect("write tmp doc");
+
+        let mut wf = WorkflowDocument::new_empty("Telegram Doc Test");
+        wf.variables.insert(
+            "telegram_bot_token".into(),
+            flow_core::schema::WorkflowVariable {
+                value: serde_json::json!("554433:DOC_TOK_XYZ"),
+                secret: true,
+                description: String::new(),
+            },
+        );
+        let mut n1 = reg.instantiate("trigger.manual", "t1".into()).unwrap();
+        n1.params.clear();
+        let mut n2 = reg.instantiate("telegram.send_document", "d1".into()).unwrap();
+        n2.params
+            .insert("chat_id".into(), serde_json::json!("9001"));
+        n2.params.insert(
+            "file_path".into(),
+            serde_json::json!(file_p.to_string_lossy().to_string()),
+        );
+        n2.params
+            .insert("caption".into(), serde_json::json!("Laporan harian"));
+        wf.nodes = vec![n1, n2];
+        wf.connections = vec![Connection {
+            id: "c1".into(),
+            from_node: "t1".into(),
+            from_port: "trigger".into(),
+            to_node: "d1".into(),
+            to_port: "in".into(),
+        }];
+
+        let compiled = compile_workflow(&wf, &reg).expect("compiles doc flow");
+        let (base_url, srv) = spawn_single_mock_http(
+            "200 OK",
+            r#"{"ok":true,"result":{"message_id":888}}"#,
+        );
+        let out = run_compiled_python_batch(&compiled.mkti_source, None, Some(&base_url));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+        let captured = srv.join().expect("mock doc server");
+        assert!(captured.contains("POST /bot554433:DOC_TOK_XYZ/sendDocument"));
+        assert!(captured.contains("filename=\"report.txt\""));
+        assert!(captured.contains("halo laporan banyux"));
+        assert!(captured.contains("Laporan harian"));
     }
 }
