@@ -303,12 +303,37 @@ mod tests {
         );
         assert_eq!(cleaned.nodes[1].params["bot_token"], serde_json::json!(""));
 
-        // Redact bot<TOKEN> in error URL strings even without literal secret list
+        // Redact bot<TOKEN> in error URL strings even without literal secret list,
+        // handle trailing /bot, /bot/bot<TOKEN>, and bare bot<TOKEN> without panic.
         let masked = crate::schema::redact_secrets_in_text(
             "Failed POST https://api.telegram.org/bot998877:AAHxyz_token/sendMessage",
             &[],
         );
         assert!(!masked.contains("998877:AAHxyz_token"));
         assert!(masked.contains("[REDACTED]"));
+
+        assert_eq!(crate::schema::redact_secrets_in_text("check /bot", &[]), "check /bot");
+        let double_prefix = crate::schema::redact_secrets_in_text(
+            "GET /bot/bot12345:SECRET_ABC/getUpdates bot987:BAR robot123:keep",
+            &[],
+        );
+        assert!(!double_prefix.contains("12345:SECRET_ABC"), "{double_prefix}");
+        assert!(!double_prefix.contains("987:BAR"), "{double_prefix}");
+        assert!(double_prefix.contains("robot123:keep"), "{double_prefix}");
+
+        // Empty param bot_token with inline variable should satisfy missing_required_secrets.
+        let mut inline_wf = WorkflowDocument::new_empty("Inline Var Bot");
+        let mut n_empty = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
+        n_empty.params.insert("bot_token".into(), serde_json::json!(""));
+        inline_wf.nodes.push(n_empty);
+        inline_wf.variables.insert(
+            "telegram_bot_token".into(),
+            crate::schema::WorkflowVariable {
+                value: serde_json::json!("12345:INLINE"),
+                secret: true,
+                description: String::new(),
+            },
+        );
+        assert!(crate::schema::missing_required_secrets(&inline_wf, &empty_store).is_empty());
     }
 }

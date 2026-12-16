@@ -1467,7 +1467,7 @@ impl FlowMainWindow {
             }
         }
 
-        let initial_bg = target_doc.settings.allow_background_execution || has_tg;
+        let initial_bg = target_doc.settings.allow_background_execution;
         let doc_id = target_doc.id.clone();
         let st_w = Rc::downgrade(self);
         show_workflow_tokens_dialog(
@@ -1596,6 +1596,13 @@ impl FlowMainWindow {
                 });
                 return;
             }
+            self.guard_listen_toggle.set(true);
+            self.bot_listen_btn.set_active(false);
+            self.guard_listen_toggle.set(false);
+            self.refresh_bot_status_ui();
+            self.status_left_lbl
+                .set_text("No enabled Telegram Bot workflows found.");
+            return;
         }
 
         self.start_or_sync_triggers();
@@ -1857,8 +1864,16 @@ impl FlowMainWindow {
                     &st.window,
                     &lib_dir,
                     st.store.as_ref(),
-                    move |doc, path_opt| {
+                    move |mut doc, path_opt| {
                         if let Some(st_inner) = st_cb.upgrade() {
+                            if path_opt.is_none() {
+                                let base_id = doc.id.clone();
+                                let mut idx = 2usize;
+                                while st_inner.tabs.borrow().iter().any(|t| t.doc.id == doc.id) {
+                                    doc.id = format!("{base_id}_{idx}");
+                                    idx += 1;
+                                }
+                            }
                             st_inner.open_workflow_in_new_tab(doc, path_opt);
                         }
                     },

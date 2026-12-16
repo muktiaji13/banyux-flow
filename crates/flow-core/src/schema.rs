@@ -462,7 +462,11 @@ pub fn missing_required_secrets(
             let stored_ok = stored_vars
                 .get(&var_name)
                 .is_some_and(|s| !s.trim().is_empty());
-            if !stored_ok {
+            let inline_ok = doc
+                .variables
+                .get(&var_name)
+                .is_some_and(|v| value_is_non_empty_literal(&v.value));
+            if !stored_ok && !inline_ok {
                 let entry = map.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
                     var_name,
                     description: "Telegram Bot Token dari @BotFather".to_string(),
@@ -536,27 +540,48 @@ pub fn strip_export_secrets(doc: &WorkflowDocument) -> WorkflowDocument {
 }
 
 fn mask_telegram_bot_urls(input: &str) -> String {
-    let mut s = input.to_string();
-    let mut offset = 0usize;
-    while let Some(rel) = s[offset..].find("/bot") {
-        let token_start = offset + rel + 4;
-        let rest = &s[token_start..];
-        let token_end_rel = rest
-            .find(|c: char| matches!(c, '/' | '?' | '&' | ' ' | '\t' | '\r' | '\n' | '"' | '\''))
-            .unwrap_or(rest.len());
-        let cand = &rest[..token_end_rel];
-        let looks_like_tg_tok = cand.contains(':')
-            && cand
-                .split_once(':')
-                .is_some_and(|(id, secret)| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !secret.is_empty());
-        if looks_like_tg_tok && cand != "[REDACTED]" {
-            s.replace_range(token_start..token_start + token_end_rel, "[REDACTED]");
-            offset = token_start + "[REDACTED]".len();
-        } else {
-            offset = token_start + token_end_rel.max(1);
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_idx) = lower[cursor..].find("bot") {
+        let bot_idx = cursor + rel_idx;
+        let boundary_ok = bot_idx == 0
+            || matches!(
+                bytes[bot_idx - 1],
+                b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'='
+            );
+        let after_bot = bot_idx + 3;
+        if boundary_ok && after_bot < bytes.len() && bytes[after_bot].is_ascii_digit() {
+            let mut digit_end = after_bot;
+            while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+                digit_end += 1;
+            }
+            if digit_end + 1 < bytes.len() && bytes[digit_end] == b':' {
+                let mut tok_end = digit_end + 1;
+                while tok_end < bytes.len()
+                    && (bytes[tok_end].is_ascii_alphanumeric()
+                        || matches!(bytes[tok_end], b'_' | b'-'))
+                {
+                    tok_end += 1;
+                }
+                if tok_end > digit_end + 1 {
+                    out.push_str(&input[cursor..bot_idx]);
+                    out.push_str("bot[REDACTED]");
+                    cursor = tok_end;
+                    continue;
+                }
+            }
         }
+        out.push_str(&input[cursor..after_bot]);
+        cursor = after_bot;
     }
-    s
+
+    if cursor < input.len() {
+        out.push_str(&input[cursor..]);
+    }
+    out
 }
 
 pub fn redact_secrets_in_text(input: &str, secrets: &[String]) -> String {

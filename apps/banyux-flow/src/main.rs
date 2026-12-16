@@ -441,7 +441,17 @@ fn cmd_watch_triggers(args: &[String]) -> ExitCode {
     mgr.set_telegram_enabled(true);
     mgr.sync_workflows(&active_wfs);
 
+    let mut last_tg_err: Option<String> = None;
     while !stop.load(Ordering::Relaxed) {
+        let cur_err = mgr.telegram_status().last_error;
+        if cur_err != last_tg_err {
+            if let Some(ref e) = cur_err {
+                eprintln!("[TELEGRAM ERROR] {e}");
+            } else if last_tg_err.is_some() {
+                println!("[TELEGRAM] Polling recovered.");
+            }
+            last_tg_err = cur_err;
+        }
         thread::sleep(Duration::from_secs(1));
     }
     mgr.shutdown();

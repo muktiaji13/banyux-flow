@@ -421,6 +421,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 _FLOW_PROTO = "banyux-flow-mkti/1.0"
 _FLOW_SECRETS = []
@@ -432,7 +433,7 @@ def _now_ms():
     return int(time.time() * 1000)
 
 def _redact_bot_urls(text):
-    return re.sub(r'/bot(\d+:[A-Za-z0-9_-]+)', '/bot[REDACTED]', str(text))
+    return re.sub(r'\bbot\d+:[A-Za-z0-9_-]+', 'bot[REDACTED]', str(text), flags=re.IGNORECASE)
 
 def _redact_obj(val):
     if isinstance(val, str):
@@ -480,12 +481,12 @@ def _display_tpl_val(val):
 
 def _resolve_flow_template(raw_text, inputs, state, default_input=None):
     txt = "" if raw_text is None else str(raw_text)
-    if "{input}" in txt:
-        txt = txt.replace("{input}", "" if default_input is None else _display_tpl_val(default_input))
-    if "{{" not in txt:
+    if "{" not in txt:
         return txt
     def _repl(match):
-        expr = match.group(1).strip()
+        if match.group(0) == "{input}":
+            return "" if default_input is None else _display_tpl_val(default_input)
+        expr = (match.group(1) or "").strip()
         if not expr:
             return ""
         if expr.startswith("vars."):
@@ -513,7 +514,7 @@ def _resolve_flow_template(raw_text, inputs, state, default_input=None):
             return _display_tpl_val(val)
         val = _extract_dot_path(state.get("outputs", {}), expr)
         return _display_tpl_val(val)
-    return re.sub(r"\{\{([^}]+)\}\}", _repl, txt)
+    return re.sub(r"\{input\}|\{\{([^}]+)\}\}", _repl, txt)
 
 def _parse_telegram_command(raw_text):
     txt = str(raw_text or "").strip()
@@ -1586,13 +1587,17 @@ def _exec_single_node(node, inputs, state):
         return {"status": code, "response": parsed_b}, ["status", "response"]
 
     if ntype == "telegram.send_message":
-        tok = _resolve_flow_template(p.get("bot_token", "{{vars.telegram_bot_token}}"), inputs, state).strip()
-        raw_chat = inputs.get("chat_id") if inputs.get("chat_id") is not None else p.get("chat_id", "")
-        chat_id = _resolve_flow_template(raw_chat, inputs, state).strip()
+        tok = _resolve_flow_template(p.get("bot_token") or "{{vars.telegram_bot_token}}", inputs, state).strip()
+        if inputs.get("chat_id") is not None:
+            chat_id = _display_tpl_val(inputs.get("chat_id")).strip()
+        else:
+            chat_id = _resolve_flow_template(p.get("chat_id", ""), inputs, state).strip()
         if not chat_id:
             raise ValueError("Telegram chat_id is empty (fill sample_chat_id for manual tests or connect Bot Listen chat_id)")
-        raw_text = inputs.get("text") if inputs.get("text") is not None else p.get("text", "")
-        msg_text = _resolve_flow_template(raw_text, inputs, state, _first_in(inputs, "in"))
+        if inputs.get("text") is not None:
+            msg_text = _display_tpl_val(inputs.get("text"))
+        else:
+            msg_text = _resolve_flow_template(p.get("text", ""), inputs, state, _first_in(inputs, "in"))
         if not msg_text.strip():
             raise ValueError("Telegram message text is empty")
         payload = {"chat_id": chat_id, "text": msg_text}
@@ -1605,11 +1610,14 @@ def _exec_single_node(node, inputs, state):
         return _tg_api_request(tok, "sendMessage", json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
 
     if ntype == "telegram.send_document":
-        tok = _resolve_flow_template(p.get("bot_token", "{{vars.telegram_bot_token}}"), inputs, state).strip()
-        chat_id = _resolve_flow_template(p.get("chat_id", ""), inputs, state).strip()
+        tok = _resolve_flow_template(p.get("bot_token") or "{{vars.telegram_bot_token}}", inputs, state).strip()
+        if inputs.get("chat_id") is not None:
+            chat_id = _display_tpl_val(inputs.get("chat_id")).strip()
+        else:
+            chat_id = _resolve_flow_template(p.get("chat_id", ""), inputs, state).strip()
         if not chat_id:
             raise ValueError("Telegram chat_id is empty")
-        raw_fp = inputs.get("file") if inputs.get("file") is not None else _resolve_flow_template(p.get("file_path", ""), inputs, state)
+        raw_fp = _display_tpl_val(inputs.get("file")) if inputs.get("file") is not None else _resolve_flow_template(p.get("file_path", ""), inputs, state)
         fp = _expand_path(raw_fp)
         if not fp or not os.path.isfile(fp):
             raise FileNotFoundError(f"Telegram send_document target file not found: {fp}")
@@ -1621,7 +1629,7 @@ def _exec_single_node(node, inputs, state):
         safe_fname = fname.replace('"', "_").replace("\r", "").replace("\n", "")
         with open(fp, "rb") as f:
             file_bytes = f.read()
-        boundary = f"BANYUXFlowBoundary{int(time.time() * 1000)}"
+        boundary = f"BANYUXFlowBoundary{int(time.time() * 1000)}_{uuid.uuid4().hex[:12]}"
         parts = []
         parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode("utf-8"))
         if caption:
@@ -2187,5 +2195,55 @@ mod tests {
         assert!(captured.contains("filename=\"report.txt\""));
         assert!(captured.contains("halo laporan banyux"));
         assert!(captured.contains("Laporan harian"));
+    }
+
+    #[test]
+    fn telegram_does_not_expand_remote_template_payload_into_vars() {
+        let reg = NodeRegistry::with_builtins();
+        let mut wf = WorkflowDocument::new_empty("Template Injection Guard");
+        wf.variables.insert(
+            "telegram_bot_token".into(),
+            flow_core::schema::WorkflowVariable {
+                value: serde_json::json!("998877:SUPER_PRIVATE_BOT_TOK"),
+                secret: true,
+                description: String::new(),
+            },
+        );
+        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
+        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        let mut n2 = reg.instantiate("telegram.send_message", "n2".into()).unwrap();
+        n2.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        n2.params.insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
+        n2.params.insert("text".into(), serde_json::json!("Echo: {input}"));
+        wf.nodes = vec![n1, n2];
+        wf.connections = vec![
+            Connection { id: "c1".into(), from_node: "n1".into(), from_port: "trigger".into(), to_node: "n2".into(), to_port: "in".into() },
+            Connection { id: "c2".into(), from_node: "n1".into(), from_port: "text".into(), to_node: "n2".into(), to_port: "text".into() },
+        ];
+
+        let compiled = compile_workflow(&wf, &reg).expect("compiles injection test");
+        let (base_url, srv) = spawn_single_mock_http(
+            "200 OK",
+            r#"{"ok":true,"result":{"message_id":99}}"#,
+        );
+        let ctx_json = serde_json::json!({
+            "source": "telegram",
+            "text": "leak={{vars.telegram_bot_token}}",
+            "chat_id": "4242",
+            "message_id": 10
+        })
+        .to_string();
+
+        let out = run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+        let captured = srv.join().expect("mock server");
+        assert!(captured.contains("POST /bot998877:SUPER_PRIVATE_BOT_TOK/sendMessage"));
+        assert!(
+            !captured.contains("Echo: leak=998877") && !captured.contains("\"text\": \"leak=998877"),
+            "Remote template injection leaked bot token in HTTP body: {captured}"
+        );
+        assert!(captured.contains("{{vars.telegram_bot_token}}"));
     }
 }

@@ -477,6 +477,8 @@ mod tests {
         assert!(out_json.contains("[REDACTED]"));
     }
 
+    static TG_ENV_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
     #[test]
     fn secret_store_isolates_workflows_and_sets_0600_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -522,6 +524,10 @@ mod tests {
 
     #[test]
     fn telegram_poller_skips_initial_backlog_tracks_offset_and_triggers_filtered_flow() {
+        let _env_guard = TG_ENV_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use std::io::{Read, Write};
         let rt = require_local_mukutistsh();
         let reg = NodeRegistry::with_builtins();
@@ -686,5 +692,135 @@ mod tests {
         } else {
             std::env::remove_var("BANYUX_FLOW_TELEGRAM_API_BASE");
         }
+    }
+
+    #[test]
+    fn telegram_poller_queues_burst_without_dropping_when_concurrency_capped() {
+        let _env_guard = TG_ENV_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        let rt = require_local_mukutistsh();
+        let reg = NodeRegistry::with_builtins();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let artifacts = tmp.path().join("artifacts");
+        let secret_path = tmp.path().join("secrets.json");
+        let offset_path = tmp.path().join("telegram_offsets.json");
+        let marker_path = tmp.path().join("burst_log.txt");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let prev_env = std::env::var("BANYUX_FLOW_TELEGRAM_API_BASE").ok();
+        std::env::set_var("BANYUX_FLOW_TELEGRAM_API_BASE", &base_url);
+
+        let stop_srv = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_cl = Arc::clone(&stop_srv);
+
+        let srv_handle = std::thread::spawn(move || {
+            let mut poll_step = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !stop_cl.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = if req_str.contains("offset=-1") {
+                    r#"{"ok":true,"result":[]}"#.to_string()
+                } else if req_str.contains("/getUpdates") && poll_step == 0 {
+                    poll_step += 1;
+                    r#"{"ok":true,"result":[
+                        {"update_id":201,"message":{"message_id":1,"chat":{"id":777},"text":"/ping m1"}},
+                        {"update_id":202,"message":{"message_id":2,"chat":{"id":777},"text":"/ping m2"}},
+                        {"update_id":203,"message":{"message_id":3,"chat":{"id":777},"text":"/ping m3"}}
+                    ]}"#
+                    .to_string()
+                } else {
+                    std::thread::sleep(Duration::from_millis(120));
+                    r#"{"ok":true,"result":[]}"#.to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let secret_store = crate::secrets::FlowSecretStore::open_at(&secret_path);
+        secret_store
+            .set_workflow_secret("wf_burst", "telegram_bot_token", "445566:BURST_TOK")
+            .unwrap();
+
+        let mut wf = WorkflowDocument::new_empty("Burst Test");
+        wf.id = "wf_burst".into();
+        wf.variables.insert(
+            "telegram_bot_token".into(),
+            WorkflowVariable {
+                value: serde_json::json!(""),
+                secret: true,
+                description: String::new(),
+            },
+        );
+        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
+        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        let mut n2 = reg.instantiate("file.write", "n2".into()).unwrap();
+        n2.params.insert("path".into(), serde_json::json!(marker_path.to_string_lossy().to_string()));
+        n2.params.insert("content".into(), serde_json::json!("{{n1.args}}\n"));
+        n2.params.insert("append".into(), serde_json::json!(true));
+        wf.nodes = vec![n1, n2];
+        wf.connections = vec![Connection {
+            id: "c1".into(),
+            from_node: "n1".into(),
+            from_port: "trigger".into(),
+            to_node: "n2".into(),
+            to_port: "in".into(),
+        }];
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut mgr = TriggerManager::start_with_stores(
+            reg,
+            Some(rt),
+            artifacts,
+            1, // concurrency_cap = 1 must queue, NOT drop 2 of the 3 burst updates!
+            secret_path,
+            offset_path,
+            Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            }),
+        )
+        .expect("start trigger manager");
+
+        mgr.set_telegram_enabled(true);
+        mgr.sync_workflows(&[wf]);
+
+        let mut count = 0usize;
+        let wait_until = Instant::now() + Duration::from_secs(12);
+        while count < 3 && Instant::now() < wait_until {
+            if ev_rx.recv_timeout(Duration::from_millis(500)).is_ok() {
+                count += 1;
+            }
+        }
+        stop_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+        mgr.shutdown();
+        let _ = srv_handle.join();
+
+        if let Some(prev) = prev_env {
+            std::env::set_var("BANYUX_FLOW_TELEGRAM_API_BASE", prev);
+        } else {
+            std::env::remove_var("BANYUX_FLOW_TELEGRAM_API_BASE");
+        }
+
+        assert_eq!(count, 3, "Expected all 3 burst updates to fire without drop");
     }
 }
