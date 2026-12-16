@@ -982,7 +982,7 @@ pub fn matches_telegram_filter(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    if !allowed.is_empty() && !allowed.iter().any(|a| *a == cid_trimmed) {
+    if !allowed.is_empty() && !allowed.contains(&cid_trimmed) {
         return false;
     }
 
@@ -1313,7 +1313,7 @@ fn telegram_worker_loop(
                             .and_then(|v| v.as_str())
                             .unwrap_or("Telegram probe error");
                         if let Ok(mut st) = status_out.lock() {
-                            st.last_error = Some(redact_secrets_in_text(err, &[tok.clone()]));
+                            st.last_error = Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
                         }
                         continue;
                     }
@@ -1329,7 +1329,7 @@ fn telegram_worker_loop(
                         }
                         had_error = true;
                         if let Ok(mut st) = status_out.lock() {
-                            st.last_error = Some(redact_secrets_in_text(&e, &[tok.clone()]));
+                            st.last_error = Some(redact_secrets_in_text(&e, std::slice::from_ref(tok)));
                         }
                         break;
                     }
@@ -1426,24 +1426,22 @@ fn telegram_worker_loop(
                                 &b.allowed_chat_ids,
                                 text,
                                 &chat_id,
+                            ) && !dispatch_telegram_queued(
+                                b.workflow.clone(),
+                                b.node_id.clone(),
+                                "trigger.telegram_message".to_string(),
+                                payload.clone(),
+                                registry.clone(),
+                                runtime.clone(),
+                                artifacts_dir.clone(),
+                                concurrency_cap,
+                                Arc::clone(&active_runs),
+                                &stop_flag,
+                                secret_store.clone(),
+                                Arc::clone(&callback),
                             ) {
-                                if !dispatch_telegram_queued(
-                                    b.workflow.clone(),
-                                    b.node_id.clone(),
-                                    "trigger.telegram_message".to_string(),
-                                    payload.clone(),
-                                    registry.clone(),
-                                    runtime.clone(),
-                                    artifacts_dir.clone(),
-                                    concurrency_cap,
-                                    Arc::clone(&active_runs),
-                                    &stop_flag,
-                                    secret_store.clone(),
-                                    Arc::clone(&callback),
-                                ) {
-                                    aborted = true;
-                                    break;
-                                }
+                                aborted = true;
+                                break;
                             }
                         }
                         if aborted {
@@ -1463,7 +1461,7 @@ fn telegram_worker_loop(
                         .and_then(|v| v.as_str())
                         .unwrap_or("Telegram getUpdates rejected");
                     if let Ok(mut st) = status_out.lock() {
-                        st.last_error = Some(redact_secrets_in_text(err, &[tok.clone()]));
+                        st.last_error = Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
                     }
                 }
                 Err(e) => {
@@ -1478,7 +1476,7 @@ fn telegram_worker_loop(
                     }
                     had_error = true;
                     if let Ok(mut st) = status_out.lock() {
-                        st.last_error = Some(redact_secrets_in_text(&e, &[tok.clone()]));
+                        st.last_error = Some(redact_secrets_in_text(&e, std::slice::from_ref(tok)));
                     }
                     break;
                 }

@@ -2097,7 +2097,7 @@ mod tests {
         assert!(stdout.contains("\"args\": \"uptime halo"), "stdout={stdout}");
 
         let captured_req = srv.join().expect("mock server thread");
-        assert!(captured_req.starts_with("POST /bot[REDACTED]") == false);
+        assert!(!captured_req.starts_with("POST /bot[REDACTED]"));
         assert!(captured_req.contains("POST /bot123456:ABC_SECRET_TOK/sendMessage"));
         assert!(captured_req.contains("\"chat_id\": \"4242\""));
         assert!(captured_req.contains("BANYUX Bot aktif!"));
