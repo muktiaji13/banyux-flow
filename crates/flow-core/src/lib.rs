@@ -79,7 +79,7 @@ mod tests {
     fn all_example_workflows_pass_strict_validation() {
         let reg = NodeRegistry::with_builtins();
         let templates = all_example_workflows();
-        assert_eq!(templates.len(), 8);
+        assert_eq!(templates.len(), 9);
         for wf in &templates {
             let report = validate_workflow(wf, &reg);
             assert!(
@@ -236,5 +236,79 @@ mod tests {
             assert!(reg.register_plugin(m).is_ok());
             assert!(reg.get("plugin.word_count.count").is_some());
         }
+    }
+
+    #[test]
+    fn registry_contains_telegram_nodes_and_template() {
+        let reg = NodeRegistry::with_builtins();
+        let trig = reg
+            .get("trigger.telegram_message")
+            .expect("missing trigger.telegram_message");
+        assert_eq!(trig.category, NodeCategory::Triggers);
+
+        let send_msg = reg
+            .get("telegram.send_message")
+            .expect("missing telegram.send_message");
+        assert_eq!(send_msg.category, NodeCategory::Telegram);
+
+        let send_doc = reg
+            .get("telegram.send_document")
+            .expect("missing telegram.send_document");
+        assert_eq!(send_doc.category, NodeCategory::Telegram);
+
+        let tpl = crate::templates::build_telegram_bot_example(&reg);
+        assert_eq!(tpl.id, "wf_example_telegram_bot");
+        let report = validate_workflow(&tpl, &reg);
+        assert!(report.is_valid(), "Issues: {:?}", report.issues);
+        assert!(all_example_workflows().iter().any(|w| w.id == tpl.id));
+    }
+
+    #[test]
+    fn missing_secrets_and_export_scrub_and_bot_url_redaction() {
+        let reg = NodeRegistry::with_builtins();
+        let mut tpl = crate::templates::build_telegram_bot_example(&reg);
+        let empty_store = std::collections::BTreeMap::new();
+        let missing = crate::schema::missing_required_secrets(&tpl, &empty_store);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].var_name, "telegram_bot_token");
+        assert!(missing[0].is_telegram_token);
+
+        let mut filled_store = std::collections::BTreeMap::new();
+        filled_store.insert("telegram_bot_token".into(), "123:abc".into());
+        assert!(crate::schema::missing_required_secrets(&tpl, &filled_store).is_empty());
+
+        // Second workflow using custom variable reference synthesizes MissingSecretReq when empty
+        let mut custom_wf = WorkflowDocument::new_empty("Custom Bot");
+        let mut n = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
+        n.params
+            .insert("bot_token".into(), serde_json::json!("{{vars.custom_bot_tok}}"));
+        custom_wf.nodes.push(n);
+        let missing_custom = crate::schema::missing_required_secrets(&custom_wf, &filled_store);
+        assert_eq!(missing_custom.len(), 1);
+        assert_eq!(missing_custom[0].var_name, "custom_bot_tok");
+        assert!(missing_custom[0].is_telegram_token);
+
+        // strip_export_secrets preserves {{vars.*}} while clearing secret var & inline raw token
+        if let Some(v) = tpl.variables.get_mut("telegram_bot_token") {
+            v.value = serde_json::json!("999:RAW_INLINE");
+        }
+        tpl.nodes[1]
+            .params
+            .insert("bot_token".into(), serde_json::json!("123456:SECRET_RAW"));
+        let cleaned = crate::schema::strip_export_secrets(&tpl);
+        assert_eq!(cleaned.variables["telegram_bot_token"].value, serde_json::json!(""));
+        assert_eq!(
+            cleaned.nodes[0].params.get("bot_token").and_then(|v| v.as_str()),
+            Some("{{vars.telegram_bot_token}}")
+        );
+        assert_eq!(cleaned.nodes[1].params["bot_token"], serde_json::json!(""));
+
+        // Redact bot<TOKEN> in error URL strings even without literal secret list
+        let masked = crate::schema::redact_secrets_in_text(
+            "Failed POST https://api.telegram.org/bot998877:AAHxyz_token/sendMessage",
+            &[],
+        );
+        assert!(!masked.contains("998877:AAHxyz_token"));
+        assert!(masked.contains("[REDACTED]"));
     }
 }

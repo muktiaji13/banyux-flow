@@ -77,11 +77,12 @@ pub enum NodeCategory {
     Desktop,
     System,
     Notifications,
+    Telegram,
     Plugins,
 }
 
 impl NodeCategory {
-    pub const ALL: [NodeCategory; 9] = [
+    pub const ALL: [NodeCategory; 10] = [
         Self::Triggers,
         Self::Files,
         Self::Logic,
@@ -90,6 +91,7 @@ impl NodeCategory {
         Self::Desktop,
         Self::System,
         Self::Notifications,
+        Self::Telegram,
         Self::Plugins,
     ];
 
@@ -103,6 +105,7 @@ impl NodeCategory {
             Self::Desktop => "Desktop",
             Self::System => "System",
             Self::Notifications => "Notifications",
+            Self::Telegram => "Telegram",
             Self::Plugins => "Plugins",
         }
     }
@@ -117,6 +120,7 @@ impl NodeCategory {
             Self::Desktop => (0x1D, 0x4E, 0xD8),       // Royal Blue
             Self::System => (0x47, 0x55, 0x69),        // Steel Slate
             Self::Notifications => (0x02, 0x84, 0xC7), // Sky
+            Self::Telegram => (0x22, 0x9E, 0xD9),      // Telegram Blue
             Self::Plugins => (0x4F, 0x46, 0xE5),       // Indigo
         }
     }
@@ -268,6 +272,22 @@ impl ParamSpec {
             kind: ParamKind::Secret,
             default_value: serde_json::Value::String(String::new()),
             required: false,
+        }
+    }
+
+    pub fn secret_required(
+        key: &str,
+        label: &str,
+        default_str: &str,
+        desc: &str,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            description: desc.into(),
+            kind: ParamKind::Secret,
+            default_value: serde_json::Value::String(default_str.into()),
+            required: true,
         }
     }
 }

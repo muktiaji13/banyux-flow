@@ -12,6 +12,7 @@ pub fn all_example_workflows() -> Vec<WorkflowDocument> {
         build_webhook_alert(&reg),
         build_dbus_desktop_control(&reg),
         build_api_to_banyux_app(&reg),
+        build_telegram_bot_example(&reg),
     ]
 }
 
@@ -528,6 +529,46 @@ pub fn build_api_to_banyux_app(reg: &NodeRegistry) -> WorkflowDocument {
     doc.set_position("n_http", 304.0, 160.0);
     doc.set_position("n_rep", 560.0, 160.0);
     doc.set_position("n_open", 816.0, 160.0);
+    doc
+}
+
+/// 14.9 Telegram Bot Echo & Command Responder: Telegram Trigger -> Send Message Reply
+pub fn build_telegram_bot_example(reg: &NodeRegistry) -> WorkflowDocument {
+    let mut doc = WorkflowDocument::new_empty("Telegram Bot Responder");
+    doc.id = "wf_example_telegram_bot".into();
+    doc.category_group = "Telegram Bot".into();
+    doc.description = "Listens for incoming Telegram bot messages and sends an automated reply using your secret BotFather token."
+        .into();
+
+    doc.variables.insert(
+        "telegram_bot_token".into(),
+        crate::schema::WorkflowVariable {
+            value: serde_json::json!(""),
+            secret: true,
+            description: "Telegram Bot Token dari @BotFather".into(),
+        },
+    );
+
+    let mut n1 = make_node(reg, "trigger.telegram_message", "n1", "On Telegram Chat");
+    n1.params
+        .insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+    n1.params
+        .insert("sample_text".into(), serde_json::json!("/status"));
+
+    let mut n2 = make_node(reg, "telegram.send_message", "n2", "Reply via Bot");
+    n2.params
+        .insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+    n2.params
+        .insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
+    n2.params.insert(
+        "text".into(),
+        serde_json::json!("BANYUX Bot aktif! Pesan diterima: {{n1.text}}"),
+    );
+
+    doc.nodes = vec![n1, n2];
+    doc.connections = vec![conn("c1", "n1", "trigger", "n2", "in")];
+    doc.set_position("n1", 80.0, 144.0);
+    doc.set_position("n2", 384.0, 144.0);
     doc
 }
 

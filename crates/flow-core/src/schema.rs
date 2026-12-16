@@ -283,7 +283,7 @@ impl WorkflowDocument {
         for (k, var) in &self.variables {
             if var.secret || is_likely_secret_key(k) {
                 if let Some(s) = var.value.as_str() {
-                    if s.len() >= 3 {
+                    if s.len() >= 3 && !is_template_placeholder(s) {
                         secrets.push(s.to_string());
                     }
                 }
@@ -293,7 +293,7 @@ impl WorkflowDocument {
             for (k, v) in &node.params {
                 if is_likely_secret_key(k) {
                     if let Some(s) = v.as_str() {
-                        if s.len() >= 3 {
+                        if s.len() >= 3 && !is_template_placeholder(s) {
                             secrets.push(s.to_string());
                         }
                     }
@@ -313,7 +313,9 @@ impl WorkflowDocument {
                                     && hv.as_str().is_some_and(|s| s.len() >= 3)
                                 {
                                     if let Some(s) = hv.as_str() {
-                                        secrets.push(s.to_string());
+                                        if !is_template_placeholder(s) {
+                                            secrets.push(s.to_string());
+                                        }
                                     }
                                 }
                             }
@@ -347,6 +349,216 @@ pub fn is_likely_secret_key(key: &str) -> bool {
     .any(|needle| upper.contains(needle))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingSecretReq {
+    pub var_name: String,
+    pub description: String,
+    pub is_telegram_token: bool,
+    pub node_ids: Vec<String>,
+}
+
+fn value_is_non_empty_literal(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && !trimmed.contains("{{vars.")
+        }
+        _ => true,
+    }
+}
+
+fn is_template_placeholder(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    (trimmed.starts_with("{{") && trimmed.ends_with("}}")) || trimmed.contains("{{vars.")
+}
+
+pub fn extract_vars_ref(raw: &str) -> Option<String> {
+    let idx = raw.find("{{vars.")?;
+    let after = &raw[idx + 7..];
+    let end = after.find("}}")?;
+    let key = after[..end].trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key.to_string())
+    }
+}
+
+pub fn missing_required_secrets(
+    doc: &WorkflowDocument,
+    stored_vars: &BTreeMap<String, String>,
+) -> Vec<MissingSecretReq> {
+    let mut map: BTreeMap<String, MissingSecretReq> = BTreeMap::new();
+
+    for (name, var) in &doc.variables {
+        if !(var.secret || is_likely_secret_key(name)) {
+            continue;
+        }
+        let stored_ok = stored_vars
+            .get(name)
+            .is_some_and(|s| !s.trim().is_empty());
+        let inline_ok = value_is_non_empty_literal(&var.value);
+        if !stored_ok && !inline_ok {
+            let upper = name.to_ascii_uppercase();
+            let is_tg = upper.contains("TELEGRAM") || upper == "BOT_TOKEN";
+            map.insert(
+                name.clone(),
+                MissingSecretReq {
+                    var_name: name.clone(),
+                    description: if var.description.trim().is_empty() && is_tg {
+                        "Telegram Bot Token dari @BotFather".to_string()
+                    } else {
+                        var.description.clone()
+                    },
+                    is_telegram_token: is_tg,
+                    node_ids: Vec::new(),
+                },
+            );
+        }
+    }
+
+    for node in &doc.nodes {
+        let is_tg_node =
+            node.type_id == "trigger.telegram_message" || node.type_id.starts_with("telegram.");
+        if !is_tg_node {
+            continue;
+        }
+        let connected = doc
+            .connections
+            .iter()
+            .any(|c| c.to_node == node.id && c.to_port == "bot_token");
+        if connected {
+            continue;
+        }
+        let raw_tok = node
+            .params
+            .get("bot_token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if let Some(var_name) = extract_vars_ref(raw_tok) {
+            let stored_ok = stored_vars
+                .get(&var_name)
+                .is_some_and(|s| !s.trim().is_empty());
+            let inline_ok = doc
+                .variables
+                .get(&var_name)
+                .is_some_and(|v| value_is_non_empty_literal(&v.value));
+            if !stored_ok && !inline_ok {
+                let entry = map.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
+                    var_name,
+                    description: "Telegram Bot Token dari @BotFather".to_string(),
+                    is_telegram_token: true,
+                    node_ids: Vec::new(),
+                });
+                entry.is_telegram_token = true;
+                if !entry.node_ids.contains(&node.id) {
+                    entry.node_ids.push(node.id.clone());
+                }
+            }
+        } else if raw_tok.is_empty() {
+            let var_name = "telegram_bot_token".to_string();
+            let stored_ok = stored_vars
+                .get(&var_name)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !stored_ok {
+                let entry = map.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
+                    var_name,
+                    description: "Telegram Bot Token dari @BotFather".to_string(),
+                    is_telegram_token: true,
+                    node_ids: Vec::new(),
+                });
+                entry.is_telegram_token = true;
+                if !entry.node_ids.contains(&node.id) {
+                    entry.node_ids.push(node.id.clone());
+                }
+            }
+        }
+    }
+
+    map.into_values().collect()
+}
+
+pub fn strip_export_secrets(doc: &WorkflowDocument) -> WorkflowDocument {
+    let mut cleaned = doc.clone();
+    for (k, v) in &mut cleaned.variables {
+        if v.secret || is_likely_secret_key(k) {
+            v.value = serde_json::Value::String(String::new());
+        }
+    }
+    for node in &mut cleaned.nodes {
+        let is_set_var_secret = node.type_id == "data.set_var"
+            && node
+                .params
+                .get("secret")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        if is_set_var_secret {
+            node.params
+                .insert("value".into(), serde_json::Value::String(String::new()));
+        }
+        for (k, v) in &mut node.params {
+            if is_likely_secret_key(k) {
+                let keep_placeholder = v.as_str().is_some_and(is_template_placeholder);
+                if !keep_placeholder {
+                    *v = serde_json::Value::String(String::new());
+                }
+            } else if k == "headers" {
+                if let Some(raw_hdrs) = v.as_str() {
+                    if let Ok(mut hdr_map) =
+                        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw_hdrs)
+                    {
+                        let mut changed = false;
+                        for (hk, hv) in hdr_map.iter_mut() {
+                            if is_likely_secret_key(hk)
+                                || hk.eq_ignore_ascii_case("authorization")
+                                || hk.eq_ignore_ascii_case("cookie")
+                            {
+                                let keep = hv.as_str().is_some_and(is_template_placeholder);
+                                if !keep {
+                                    *hv = serde_json::Value::String(String::new());
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            if let Ok(serialized) = serde_json::to_string(&hdr_map) {
+                                *v = serde_json::Value::String(serialized);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cleaned
+}
+
+fn mask_telegram_bot_urls(input: &str) -> String {
+    let mut s = input.to_string();
+    let mut offset = 0usize;
+    while let Some(rel) = s[offset..].find("/bot") {
+        let token_start = offset + rel + 4;
+        let rest = &s[token_start..];
+        let token_end_rel = rest
+            .find(|c: char| matches!(c, '/' | '?' | '&' | ' ' | '\t' | '\r' | '\n' | '"' | '\''))
+            .unwrap_or(rest.len());
+        let cand = &rest[..token_end_rel];
+        let looks_like_tg_tok = cand.contains(':')
+            && cand
+                .split_once(':')
+                .is_some_and(|(id, secret)| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !secret.is_empty());
+        if looks_like_tg_tok && cand != "[REDACTED]" {
+            s.replace_range(token_start..token_start + token_end_rel, "[REDACTED]");
+            offset = token_start + "[REDACTED]".len();
+        } else {
+            offset = token_start + token_end_rel.max(1);
+        }
+    }
+    s
+}
+
 pub fn redact_secrets_in_text(input: &str, secrets: &[String]) -> String {
     let mut out = input.to_string();
     for s in secrets {
@@ -354,7 +566,7 @@ pub fn redact_secrets_in_text(input: &str, secrets: &[String]) -> String {
             out = out.replace(s, "[REDACTED]");
         }
     }
-    out
+    mask_telegram_bot_urls(&out)
 }
 
 pub fn migrate_flow_json(val: &mut serde_json::Value) -> Result<(), String> {
