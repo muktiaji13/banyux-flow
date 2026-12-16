@@ -759,13 +759,14 @@ def _exec_single_node(node, inputs, state):
     if ntype == "trigger.system_event":
         return {"trigger": True, "event": tctx or {"type": p.get("event_type", "mount_changed")}}, ["trigger", "event"]
     if ntype == "trigger.telegram_message":
-        text = str(tctx.get("text") if tctx.get("text") is not None else p.get("sample_text", ""))
-        chat_id = str(tctx.get("chat_id") if tctx.get("chat_id") is not None else p.get("sample_chat_id", ""))
+        tg_src = tctx.get("payload") if isinstance(tctx.get("payload"), dict) else tctx
+        text = str(tg_src.get("text") if tg_src.get("text") is not None else p.get("sample_text", ""))
+        chat_id = str(tg_src.get("chat_id") if tg_src.get("chat_id") is not None else p.get("sample_chat_id", ""))
         cmd, args = _parse_telegram_command(text)
-        user_id = str(tctx.get("user_id", ""))
-        username = str(tctx.get("username", ""))
-        first_name = str(tctx.get("first_name", ""))
-        msg_id = int(tctx.get("message_id", 0) or 0)
+        user_id = str(tg_src.get("user_id", ""))
+        username = str(tg_src.get("username", ""))
+        first_name = str(tg_src.get("first_name", ""))
+        msg_id = int(tg_src.get("message_id", 0) or 0)
         msg_obj = {
             "text": text,
             "command": cmd,

@@ -19,6 +19,7 @@ use flow_core::schema::{redact_secrets_in_text, WorkflowDocument};
 use flow_core::types::NodeExecStatus;
 
 use crate::discovery::RuntimeInfo;
+use crate::secrets::{inject_secrets_into_doc, FlowSecretStore};
 use crate::store::{ExecutionHistoryRecord, NodeRunSummary};
 
 pub const FLOW_EVENT_PREFIX: &str = "__BANYUX_FLOW_EVENT__:";
@@ -226,6 +227,39 @@ pub fn start_workflow_execution(
     mode: ExecutionMode,
     wake_cb: Option<EventWakeCallback>,
 ) -> Result<ActiveRunHandle, String> {
+    let store = FlowSecretStore::open_default();
+    start_workflow_execution_with_secrets(
+        doc,
+        registry,
+        runtime,
+        artifacts_dir,
+        mode,
+        wake_cb,
+        Some(&store),
+    )
+}
+
+pub fn start_workflow_execution_with_secrets(
+    doc: &WorkflowDocument,
+    registry: &NodeRegistry,
+    runtime: &RuntimeInfo,
+    artifacts_dir: &Path,
+    mode: ExecutionMode,
+    wake_cb: Option<EventWakeCallback>,
+    secret_store: Option<&FlowSecretStore>,
+) -> Result<ActiveRunHandle, String> {
+    let (runtime_doc, injected_secrets) = match secret_store {
+        Some(st) => inject_secrets_into_doc(doc, st),
+        None => {
+            let s = if doc.settings.redact_secrets {
+                doc.secret_values()
+            } else {
+                Vec::new()
+            };
+            (doc.clone(), s)
+        }
+    };
+    let doc = &runtime_doc;
     let compiled = compile_workflow(doc, registry)?;
     let mkti_path = write_compiled_mkti_artifact(&compiled, artifacts_dir)?;
     verify_mkti_with_runtime(runtime, &mkti_path)?;
@@ -301,7 +335,7 @@ pub fn start_workflow_execution(
 
     let (tx, rx) = mpsc::channel::<FlowEvent>();
     let secrets = if doc.settings.redact_secrets {
-        doc.secret_values()
+        injected_secrets
     } else {
         Vec::new()
     };
@@ -641,7 +675,27 @@ pub fn run_workflow_blocking(
     artifacts_dir: &Path,
     mode: ExecutionMode,
 ) -> Result<ExecutionHistoryRecord, String> {
-    let handle = start_workflow_execution(doc, registry, runtime, artifacts_dir, mode, None)?;
+    let store = FlowSecretStore::open_default();
+    run_workflow_blocking_with_secrets(doc, registry, runtime, artifacts_dir, mode, Some(&store))
+}
+
+pub fn run_workflow_blocking_with_secrets(
+    doc: &WorkflowDocument,
+    registry: &NodeRegistry,
+    runtime: &RuntimeInfo,
+    artifacts_dir: &Path,
+    mode: ExecutionMode,
+    secret_store: Option<&FlowSecretStore>,
+) -> Result<ExecutionHistoryRecord, String> {
+    let handle = start_workflow_execution_with_secrets(
+        doc,
+        registry,
+        runtime,
+        artifacts_dir,
+        mode,
+        None,
+        secret_store,
+    )?;
     collect_run_to_completion(doc, handle)
 }
 

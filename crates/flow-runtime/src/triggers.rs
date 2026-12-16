@@ -1,21 +1,32 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flow_core::registry::NodeRegistry;
-use flow_core::schema::WorkflowDocument;
+use flow_core::schema::{extract_vars_ref, missing_required_secrets, redact_secrets_in_text, WorkflowDocument};
 
 use crate::discovery::RuntimeInfo;
-use crate::runner::{run_workflow_blocking, ExecutionMode};
+use crate::runner::{run_workflow_blocking_with_secrets, ExecutionMode};
+use crate::secrets::{hash_token, inject_secrets_into_doc, FlowSecretStore, TelegramOffsetStore};
 use crate::store::ExecutionHistoryRecord;
 
 const MAX_WATCHED_DIRS_PER_TRIGGER: usize = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TelegramListenStatus {
+    pub enabled: bool,
+    pub active_pollers: usize,
+    pub missing_token_workflows: Vec<String>,
+    pub last_error: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct TriggerFireEvent {
@@ -60,8 +71,12 @@ pub struct TriggerManager {
     wake_efd: i32,
     state: Arc<(Mutex<Vec<WorkflowDocument>>, Condvar)>,
     config_epoch: Arc<AtomicUsize>,
+    telegram_enabled: Arc<AtomicBool>,
+    telegram_status: Arc<Mutex<TelegramListenStatus>>,
+    active_poll_pid: Arc<AtomicU32>,
     fs_thread: Option<JoinHandle<()>>,
     timer_thread: Option<JoinHandle<()>>,
+    telegram_thread: Option<JoinHandle<()>>,
 }
 
 impl TriggerManager {
@@ -70,6 +85,26 @@ impl TriggerManager {
         runtime: Option<RuntimeInfo>,
         artifacts_dir: PathBuf,
         max_concurrent_runs: usize,
+        callback: TriggerEventCallback,
+    ) -> Result<Self, String> {
+        Self::start_with_stores(
+            registry,
+            runtime,
+            artifacts_dir,
+            max_concurrent_runs,
+            FlowSecretStore::default_path(),
+            TelegramOffsetStore::default_path(),
+            callback,
+        )
+    }
+
+    pub fn start_with_stores(
+        registry: NodeRegistry,
+        runtime: Option<RuntimeInfo>,
+        artifacts_dir: PathBuf,
+        max_concurrent_runs: usize,
+        secret_store_path: PathBuf,
+        offset_store_path: PathBuf,
         callback: TriggerEventCallback,
     ) -> Result<Self, String> {
         // SAFETY: eventfd creates a kernel notification descriptor with CLOEXEC & NONBLOCK.
@@ -83,6 +118,11 @@ impl TriggerManager {
         let config_epoch = Arc::new(AtomicUsize::new(0));
         let active_runs = Arc::new(AtomicUsize::new(0));
         let concurrency_cap = max_concurrent_runs.clamp(1, 8);
+        let telegram_enabled = Arc::new(AtomicBool::new(false));
+        let telegram_status = Arc::new(Mutex::new(TelegramListenStatus::default()));
+        let active_poll_pid = Arc::new(AtomicU32::new(0));
+        let secret_store = FlowSecretStore::open_at(&secret_store_path);
+        let offset_store = TelegramOffsetStore::open_at(&offset_store_path);
 
         let fs_stop = Arc::clone(&stop_flag);
         let fs_state = Arc::clone(&state);
@@ -92,6 +132,7 @@ impl TriggerManager {
         let fs_art = artifacts_dir.clone();
         let fs_cb = Arc::clone(&callback);
         let fs_active = Arc::clone(&active_runs);
+        let fs_sec = secret_store.clone();
 
         let fs_thread = thread::spawn(move || {
             inotify_worker_loop(
@@ -104,6 +145,7 @@ impl TriggerManager {
                 fs_art,
                 concurrency_cap,
                 fs_active,
+                fs_sec,
                 fs_cb,
             );
         });
@@ -111,11 +153,12 @@ impl TriggerManager {
         let tm_stop = Arc::clone(&stop_flag);
         let tm_state = Arc::clone(&state);
         let tm_epoch = Arc::clone(&config_epoch);
-        let tm_reg = registry;
-        let tm_rt = runtime;
-        let tm_art = artifacts_dir;
-        let tm_cb = callback;
-        let tm_active = active_runs;
+        let tm_reg = registry.clone();
+        let tm_rt = runtime.clone();
+        let tm_art = artifacts_dir.clone();
+        let tm_cb = Arc::clone(&callback);
+        let tm_active = Arc::clone(&active_runs);
+        let tm_sec = secret_store.clone();
 
         let timer_thread = thread::spawn(move || {
             timer_worker_loop(
@@ -127,7 +170,33 @@ impl TriggerManager {
                 tm_art,
                 concurrency_cap,
                 tm_active,
+                tm_sec,
                 tm_cb,
+            );
+        });
+
+        let tg_stop = Arc::clone(&stop_flag);
+        let tg_state = Arc::clone(&state);
+        let tg_epoch = Arc::clone(&config_epoch);
+        let tg_enabled = Arc::clone(&telegram_enabled);
+        let tg_status = Arc::clone(&telegram_status);
+        let tg_pid = Arc::clone(&active_poll_pid);
+        let telegram_thread = thread::spawn(move || {
+            telegram_worker_loop(
+                tg_stop,
+                tg_enabled,
+                tg_state,
+                tg_epoch,
+                tg_status,
+                tg_pid,
+                registry,
+                runtime,
+                artifacts_dir,
+                concurrency_cap,
+                active_runs,
+                secret_store,
+                offset_store,
+                callback,
             );
         });
 
@@ -136,9 +205,39 @@ impl TriggerManager {
             wake_efd,
             state,
             config_epoch,
+            telegram_enabled,
+            telegram_status,
+            active_poll_pid,
             fs_thread: Some(fs_thread),
             timer_thread: Some(timer_thread),
+            telegram_thread: Some(telegram_thread),
         })
+    }
+
+    pub fn set_telegram_enabled(&self, enabled: bool) {
+        let prev = self.telegram_enabled.swap(enabled, Ordering::SeqCst);
+        if prev != enabled {
+            if !enabled {
+                kill_poll_pid(&self.active_poll_pid);
+            }
+            if let Ok(mut st) = self.telegram_status.lock() {
+                st.enabled = enabled;
+                if !enabled {
+                    st.active_pollers = 0;
+                    st.last_error = None;
+                }
+            }
+            self.config_epoch.fetch_add(1, Ordering::SeqCst);
+            let (_lock, cvar) = &*self.state;
+            cvar.notify_all();
+        }
+    }
+
+    pub fn telegram_status(&self) -> TelegramListenStatus {
+        self.telegram_status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     /// Replaces the active enabled workflows set atomically without duplicate registration.
@@ -161,6 +260,7 @@ impl TriggerManager {
 
     pub fn shutdown(&mut self) {
         if !self.stop_flag.swap(true, Ordering::SeqCst) {
+            kill_poll_pid(&self.active_poll_pid);
             let (_lock, cvar) = &*self.state;
             cvar.notify_all();
             signal_eventfd(self.wake_efd);
@@ -169,6 +269,9 @@ impl TriggerManager {
             let _ = h.join();
         }
         if let Some(h) = self.timer_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.telegram_thread.take() {
             let _ = h.join();
         }
         if self.wake_efd >= 0 {
@@ -225,6 +328,7 @@ fn dispatch_triggered_run(
     artifacts_dir: PathBuf,
     concurrency_cap: usize,
     active_runs: Arc<AtomicUsize>,
+    secret_store: FlowSecretStore,
     callback: TriggerEventCallback,
 ) {
     let current = active_runs.load(Ordering::SeqCst);
@@ -234,13 +338,9 @@ fn dispatch_triggered_run(
     active_runs.fetch_add(1, Ordering::SeqCst);
 
     thread::spawn(move || {
-        let secret_values = if workflow.settings.redact_secrets {
-            workflow.secret_values()
-        } else {
-            Vec::new()
-        };
+        let (_rt_doc, secret_values) = inject_secrets_into_doc(&workflow, &secret_store);
         let run_result = runtime.as_ref().map(|rt| {
-            run_workflow_blocking(
+            run_workflow_blocking_with_secrets(
                 &workflow,
                 &registry,
                 rt,
@@ -249,6 +349,7 @@ fn dispatch_triggered_run(
                     trigger_type: trigger_type.clone(),
                     payload: payload.clone(),
                 },
+                Some(&secret_store),
             )
         });
         active_runs.fetch_sub(1, Ordering::SeqCst);
@@ -275,6 +376,7 @@ fn inotify_worker_loop(
     artifacts_dir: PathBuf,
     concurrency_cap: usize,
     active_runs: Arc<AtomicUsize>,
+    secret_store: FlowSecretStore,
     callback: TriggerEventCallback,
 ) {
     // SAFETY: Creates non-blocking inotify descriptor for zero-polling kernel fs notifications.
@@ -394,6 +496,7 @@ fn inotify_worker_loop(
                                 artifacts_dir.clone(),
                                 concurrency_cap,
                                 Arc::clone(&active_runs),
+                                secret_store.clone(),
                                 Arc::clone(&callback),
                             );
                         }
@@ -587,6 +690,7 @@ fn timer_worker_loop(
     artifacts_dir: PathBuf,
     concurrency_cap: usize,
     active_runs: Arc<AtomicUsize>,
+    secret_store: FlowSecretStore,
     callback: TriggerEventCallback,
 ) {
     let mut applied_epoch = usize::MAX;
@@ -743,8 +847,538 @@ fn timer_worker_loop(
                 artifacts_dir.clone(),
                 concurrency_cap,
                 Arc::clone(&active_runs),
+                secret_store.clone(),
                 Arc::clone(&callback),
             );
         }
+    }
+}
+
+fn kill_poll_pid(active_poll_pid: &AtomicU32) {
+    let pid = active_poll_pid.swap(0, Ordering::SeqCst);
+    if pid > 1 {
+        // SAFETY: Only kills the active polling python3 child process spawned by this TriggerManager.
+        unsafe {
+            let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+}
+
+pub fn parse_telegram_command_rs(raw_text: &str) -> (String, String) {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    let mut split = trimmed.splitn(2, char::is_whitespace);
+    let head = split.next().unwrap_or("");
+    let rest = split.next().unwrap_or("").trim();
+    if head.starts_with('/') {
+        let base_cmd = head.split('@').next().unwrap_or(head).to_ascii_lowercase();
+        (base_cmd, rest.to_string())
+    } else {
+        (String::new(), trimmed.to_string())
+    }
+}
+
+pub fn matches_telegram_filter(
+    command_filter: &str,
+    allowed_chat_ids: &str,
+    msg_text: &str,
+    chat_id: &str,
+) -> bool {
+    let cid_trimmed = chat_id.trim();
+    let allowed: Vec<&str> = allowed_chat_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !allowed.is_empty() && !allowed.iter().any(|a| *a == cid_trimmed) {
+        return false;
+    }
+
+    let filters: Vec<&str> = command_filter
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if filters.is_empty() {
+        return true;
+    }
+
+    let (parsed_cmd, _) = parse_telegram_command_rs(msg_text);
+    let msg_lower = msg_text.trim().to_ascii_lowercase();
+    for f in filters {
+        if f.starts_with('/') {
+            let norm_f = f.split('@').next().unwrap_or(f).to_ascii_lowercase();
+            if parsed_cmd == norm_f {
+                return true;
+            }
+        } else {
+            let f_low = f.to_ascii_lowercase();
+            if msg_lower.starts_with(&f_low) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_trigger_bot_token(doc: &WorkflowDocument) -> Option<String> {
+    let node = doc
+        .nodes
+        .iter()
+        .find(|n| n.type_id == "trigger.telegram_message")?;
+    let raw = node
+        .params
+        .get("bot_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if let Some(var_name) = extract_vars_ref(raw) {
+        doc.variables
+            .get(&var_name)
+            .and_then(|v| v.value.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else if !raw.is_empty() {
+        Some(raw.to_string())
+    } else {
+        doc.variables
+            .get("telegram_bot_token")
+            .and_then(|v| v.value.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Clone)]
+struct TelegramBinding {
+    workflow: WorkflowDocument,
+    node_id: String,
+    command_filter: String,
+    allowed_chat_ids: String,
+}
+
+const TG_POLLER_PY: &str = r#"import json, re, sys, urllib.error, urllib.parse, urllib.request
+def _mask(t):
+    return re.sub(r'/bot(\d+:[A-Za-z0-9_-]+)', '/bot[REDACTED]', str(t))
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        req_obj = json.loads(line)
+        tok = req_obj["token"]
+        base = req_obj["api_base"].rstrip("/")
+        q = {"timeout": int(req_obj.get("timeout", 20))}
+        if req_obj.get("offset") is not None:
+            q["offset"] = int(req_obj["offset"])
+        if req_obj.get("limit") is not None:
+            q["limit"] = int(req_obj["limit"])
+        url = f"{base}/bot{tok}/getUpdates?" + urllib.parse.urlencode(q)
+        req = urllib.request.Request(url, headers={"User-Agent": "BANYUX-Flow/0.1.2"})
+        to = max(5.0, float(q["timeout"]) + 8.0)
+        with urllib.request.urlopen(req, timeout=to) as resp:
+            raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        parsed = json.loads(raw)
+        sys.stdout.write(json.dumps(parsed) + "\n")
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read(16384).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        sys.stdout.write(json.dumps({"ok": False, "error": _mask(f"HTTP {e.code}: {body or e.reason}")}) + "\n")
+    except Exception as e:
+        sys.stdout.write(json.dumps({"ok": False, "error": _mask(str(e))}) + "\n")
+    sys.stdout.flush()
+"#;
+
+struct PollerChild {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+}
+
+impl PollerChild {
+    fn spawn(pid_slot: &AtomicU32) -> Result<Self, String> {
+        let mut child = Command::new("python3")
+            .arg("-u")
+            .arg("-c")
+            .arg(TG_POLLER_PY)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed starting python3 Telegram poller: {e}"))?;
+        pid_slot.store(child.id(), Ordering::SeqCst);
+        let stdin = child.stdin.take().ok_or("No python3 stdin pipe")?;
+        let stdout = BufReader::new(child.stdout.take().ok_or("No python3 stdout pipe")?);
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    fn poll_once(&mut self, req_json: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let line = serde_json::to_string(req_json).map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| self.stdin.write_all(b"\n"))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("Poller write failed: {e}"))?;
+        let mut resp_line = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut resp_line)
+            .map_err(|e| format!("Poller read failed: {e}"))?;
+        if n == 0 {
+            return Err("Poller worker closed stdout".into());
+        }
+        serde_json::from_str::<serde_json::Value>(resp_line.trim())
+            .map_err(|e| format!("Invalid poller JSON output: {e}"))
+    }
+
+    fn terminate(mut self, pid_slot: &AtomicU32) {
+        pid_slot.store(0, Ordering::SeqCst);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn telegram_worker_loop(
+    stop_flag: Arc<AtomicBool>,
+    telegram_enabled: Arc<AtomicBool>,
+    state: Arc<(Mutex<Vec<WorkflowDocument>>, Condvar)>,
+    config_epoch: Arc<AtomicUsize>,
+    status_out: Arc<Mutex<TelegramListenStatus>>,
+    active_poll_pid: Arc<AtomicU32>,
+    registry: NodeRegistry,
+    runtime: Option<RuntimeInfo>,
+    artifacts_dir: PathBuf,
+    concurrency_cap: usize,
+    active_runs: Arc<AtomicUsize>,
+    secret_store: FlowSecretStore,
+    offset_store: TelegramOffsetStore,
+    callback: TriggerEventCallback,
+) {
+    let mut applied_epoch = usize::MAX;
+    let mut pollers: BTreeMap<String, (String, Vec<TelegramBinding>)> = BTreeMap::new();
+    let mut worker: Option<PollerChild> = None;
+    let mut backoff_secs: u64 = 0;
+
+    while !stop_flag.load(Ordering::SeqCst) {
+        let enabled = telegram_enabled.load(Ordering::SeqCst);
+        let cur_epoch = config_epoch.load(Ordering::SeqCst);
+        if cur_epoch != applied_epoch {
+            applied_epoch = cur_epoch;
+            pollers.clear();
+            let mut missing_wfs = Vec::new();
+            let snapshot = state.0.lock().map(|g| g.clone()).unwrap_or_default();
+            for raw_wf in snapshot {
+                if !raw_wf.enabled {
+                    continue;
+                }
+                let tg_nodes: Vec<_> = raw_wf
+                    .nodes
+                    .iter()
+                    .filter(|n| n.type_id == "trigger.telegram_message")
+                    .cloned()
+                    .collect();
+                if tg_nodes.is_empty() {
+                    continue;
+                }
+                let (inj_wf, _) = inject_secrets_into_doc(&raw_wf, &secret_store);
+                let stored = secret_store.secrets_for_workflow(&raw_wf.id);
+                if let Some(tok) = resolve_trigger_bot_token(&inj_wf) {
+                    let thash = hash_token(&tok);
+                    let entry = pollers.entry(thash).or_insert_with(|| (tok, Vec::new()));
+                    for tn in tg_nodes {
+                        let cmd_f = tn
+                            .params
+                            .get("command_filter")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let allowed = tn
+                            .params
+                            .get("allowed_chat_ids")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        entry.1.push(TelegramBinding {
+                            workflow: raw_wf.clone(),
+                            node_id: tn.id,
+                            command_filter: cmd_f,
+                            allowed_chat_ids: allowed,
+                        });
+                    }
+                } else if !missing_required_secrets(&raw_wf, &stored).is_empty()
+                    || tg_nodes.iter().any(|_| resolve_trigger_bot_token(&inj_wf).is_none())
+                {
+                    missing_wfs.push(raw_wf.name.clone());
+                }
+            }
+            if let Ok(mut st) = status_out.lock() {
+                st.enabled = enabled;
+                st.active_pollers = if enabled { pollers.len() } else { 0 };
+                st.missing_token_workflows = missing_wfs;
+            }
+            backoff_secs = 0;
+        }
+
+        if !enabled || pollers.is_empty() {
+            if let Some(w) = worker.take() {
+                w.terminate(&active_poll_pid);
+            }
+            let (lock, cvar) = &*state;
+            if let Ok(guard) = lock.lock() {
+                if !stop_flag.load(Ordering::SeqCst)
+                    && config_epoch.load(Ordering::SeqCst) == applied_epoch
+                {
+                    drop(cvar.wait(guard));
+                }
+            }
+            continue;
+        }
+
+        if backoff_secs > 0 {
+            let (lock, cvar) = &*state;
+            if let Ok(guard) = lock.lock() {
+                if !stop_flag.load(Ordering::SeqCst)
+                    && config_epoch.load(Ordering::SeqCst) == applied_epoch
+                    && telegram_enabled.load(Ordering::SeqCst)
+                {
+                    let _ = cvar.wait_timeout(guard, Duration::from_secs(backoff_secs));
+                }
+            }
+            if stop_flag.load(Ordering::SeqCst) || !telegram_enabled.load(Ordering::SeqCst) {
+                continue;
+            }
+        }
+
+        if worker.is_none() {
+            match PollerChild::spawn(&active_poll_pid) {
+                Ok(child) => worker = Some(child),
+                Err(e) => {
+                    if let Ok(mut st) = status_out.lock() {
+                        st.last_error = Some(e);
+                    }
+                    backoff_secs = (backoff_secs * 2).clamp(1, 15);
+                    continue;
+                }
+            }
+        }
+
+        let api_base = std::env::var("BANYUX_FLOW_TELEGRAM_API_BASE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://api.telegram.org".to_string());
+        let poll_timeout = if pollers.len() > 1 { 3 } else { 20 };
+
+        let mut had_error = false;
+        let keys: Vec<String> = pollers.keys().cloned().collect();
+        for thash in keys {
+            if stop_flag.load(Ordering::SeqCst)
+                || !telegram_enabled.load(Ordering::SeqCst)
+                || config_epoch.load(Ordering::SeqCst) != applied_epoch
+            {
+                break;
+            }
+            let Some((tok, bindings)) = pollers.get(&thash) else {
+                continue;
+            };
+
+            // Initial backlog skip on first poll when offset is absent
+            let mut cur_offset = offset_store.get(&thash);
+            if cur_offset.is_none() {
+                let probe_req = serde_json::json!({
+                    "token": tok,
+                    "offset": -1,
+                    "limit": 1,
+                    "timeout": 0,
+                    "api_base": api_base,
+                });
+                let probe_res = worker.as_mut().unwrap().poll_once(&probe_req);
+                match probe_res {
+                    Ok(val) if val.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                        let next_off = val
+                            .get("result")
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| arr.last())
+                            .and_then(|u| u.get("update_id"))
+                            .and_then(|v| v.as_i64())
+                            .map(|uid| uid + 1)
+                            .unwrap_or(0);
+                        let _ = offset_store.set(&thash, next_off);
+                        cur_offset = Some(next_off);
+                    }
+                    Ok(val) => {
+                        had_error = true;
+                        let err = val
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Telegram probe error");
+                        if let Ok(mut st) = status_out.lock() {
+                            st.last_error = Some(redact_secrets_in_text(err, &[tok.clone()]));
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        had_error = true;
+                        if let Some(w) = worker.take() {
+                            w.terminate(&active_poll_pid);
+                        }
+                        if let Ok(mut st) = status_out.lock() {
+                            st.last_error = Some(redact_secrets_in_text(&e, &[tok.clone()]));
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let poll_req = serde_json::json!({
+                "token": tok,
+                "offset": cur_offset,
+                "limit": 100,
+                "timeout": poll_timeout,
+                "api_base": api_base,
+            });
+            let Some(ref mut child_w) = worker else {
+                break;
+            };
+            match child_w.poll_once(&poll_req) {
+                Ok(val) if val.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                    backoff_secs = 0;
+                    if let Ok(mut st) = status_out.lock() {
+                        st.last_error = None;
+                    }
+                    let updates = val
+                        .get("result")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut max_uid: Option<i64> = None;
+                    for upd in updates {
+                        let Some(uid) = upd.get("update_id").and_then(|v| v.as_i64()) else {
+                            continue;
+                        };
+                        max_uid = Some(max_uid.map(|m| m.max(uid)).unwrap_or(uid));
+                        let Some(msg) = upd.get("message").and_then(|v| v.as_object()) else {
+                            // Ignore edited_message, channel_post, etc.
+                            continue;
+                        };
+                        let text = msg
+                            .get("text")
+                            .or_else(|| msg.get("caption"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let chat_id = msg
+                            .get("chat")
+                            .and_then(|c| c.get("id"))
+                            .map(|v| {
+                                if let Some(n) = v.as_i64() {
+                                    n.to_string()
+                                } else {
+                                    v.as_str().unwrap_or("").to_string()
+                                }
+                            })
+                            .unwrap_or_default();
+                        let from = msg.get("from").and_then(|v| v.as_object());
+                        let user_id = from
+                            .and_then(|f| f.get("id"))
+                            .and_then(|v| v.as_i64())
+                            .map(|n| n.to_string())
+                            .unwrap_or_default();
+                        let username = from
+                            .and_then(|f| f.get("username"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let first_name = from
+                            .and_then(|f| f.get("first_name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let msg_id = msg.get("message_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let (cmd, args) = parse_telegram_command_rs(text);
+
+                        let payload = serde_json::json!({
+                            "source": "telegram",
+                            "text": text,
+                            "command": cmd,
+                            "args": args,
+                            "chat_id": chat_id,
+                            "user_id": user_id,
+                            "username": username,
+                            "first_name": first_name,
+                            "message_id": msg_id,
+                        });
+                        for b in bindings {
+                            if matches_telegram_filter(
+                                &b.command_filter,
+                                &b.allowed_chat_ids,
+                                text,
+                                &chat_id,
+                            ) {
+                                dispatch_triggered_run(
+                                    b.workflow.clone(),
+                                    b.node_id.clone(),
+                                    "trigger.telegram_message".to_string(),
+                                    payload.clone(),
+                                    registry.clone(),
+                                    runtime.clone(),
+                                    artifacts_dir.clone(),
+                                    concurrency_cap,
+                                    Arc::clone(&active_runs),
+                                    secret_store.clone(),
+                                    Arc::clone(&callback),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(m) = max_uid {
+                        let _ = offset_store.set(&thash, m + 1);
+                    }
+                }
+                Ok(val) => {
+                    had_error = true;
+                    let err = val
+                        .get("error")
+                        .or_else(|| val.get("description"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Telegram getUpdates rejected");
+                    if let Ok(mut st) = status_out.lock() {
+                        st.last_error = Some(redact_secrets_in_text(err, &[tok.clone()]));
+                    }
+                }
+                Err(e) => {
+                    had_error = true;
+                    if let Some(w) = worker.take() {
+                        w.terminate(&active_poll_pid);
+                    }
+                    if let Ok(mut st) = status_out.lock() {
+                        st.last_error = Some(redact_secrets_in_text(&e, &[tok.clone()]));
+                    }
+                    break;
+                }
+            }
+        }
+        if had_error {
+            backoff_secs = if backoff_secs == 0 {
+                1
+            } else {
+                (backoff_secs * 2).min(15)
+            };
+        }
+    }
+
+    if let Some(w) = worker.take() {
+        w.terminate(&active_poll_pid);
     }
 }

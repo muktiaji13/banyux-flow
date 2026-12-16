@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod runner;
+pub mod secrets;
 pub mod store;
 pub mod triggers;
 
@@ -10,7 +11,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use flow_core::plugins::PluginManifest;
     use flow_core::registry::NodeRegistry;
@@ -474,5 +475,216 @@ mod tests {
         assert!(out_json.contains("leaked:"));
         assert!(!out_json.contains("with'quotes"));
         assert!(out_json.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn secret_store_isolates_workflows_and_sets_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store_path = tmp.path().join("secrets.json");
+        let store = crate::secrets::FlowSecretStore::open_at(&store_path);
+
+        store
+            .set_workflow_secret("wf_a", "telegram_bot_token", "111:TOKEN_A")
+            .expect("save wf_a");
+        store
+            .set_workflow_secret("wf_b", "telegram_bot_token", "222:TOKEN_B")
+            .expect("save wf_b");
+
+        let mode = fs::metadata(&store_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        assert_eq!(
+            store.secrets_for_workflow("wf_a").get("telegram_bot_token").map(String::as_str),
+            Some("111:TOKEN_A")
+        );
+        assert_eq!(
+            store.secrets_for_workflow("wf_b").get("telegram_bot_token").map(String::as_str),
+            Some("222:TOKEN_B")
+        );
+
+        let reg = NodeRegistry::with_builtins();
+        let mut wf_a = flow_core::templates::build_telegram_bot_example(&reg);
+        wf_a.id = "wf_a".into();
+        let (injected, secrets_list) = crate::secrets::inject_secrets_into_doc(&wf_a, &store);
+        // Original wf_a remains clean/unmutated
+        assert_eq!(wf_a.variables["telegram_bot_token"].value, serde_json::json!(""));
+        assert_eq!(
+            injected.variables["telegram_bot_token"].value,
+            serde_json::json!("111:TOKEN_A")
+        );
+        assert!(secrets_list.contains(&"111:TOKEN_A".to_string()));
+    }
+
+    #[test]
+    fn telegram_poller_skips_initial_backlog_tracks_offset_and_triggers_filtered_flow() {
+        use std::io::{Read, Write};
+        let rt = require_local_mukutistsh();
+        let reg = NodeRegistry::with_builtins();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let artifacts = tmp.path().join("artifacts");
+        let secret_path = tmp.path().join("secrets.json");
+        let offset_path = tmp.path().join("telegram_offsets.json");
+        let marker_path = tmp.path().join("bot_handled.txt");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let prev_env = std::env::var("BANYUX_FLOW_TELEGRAM_API_BASE").ok();
+        std::env::set_var("BANYUX_FLOW_TELEGRAM_API_BASE", &base_url);
+
+        let seen_requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_cl = Arc::clone(&seen_requests);
+        let stop_srv = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_cl = Arc::clone(&stop_srv);
+
+        let srv_handle = std::thread::spawn(move || {
+            let mut poll_step = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !stop_cl.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(15));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let mut buf = Vec::new();
+                let mut tmp_b = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut tmp_b) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp_b[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                seen_cl.lock().unwrap().push(first_line.clone());
+
+                let (status, body) = if first_line.contains("/getUpdates") && first_line.contains("offset=-1") {
+                    // Historical pre-startup message 100 MUST be skipped
+                    ("200 OK", r#"{"ok":true,"result":[{"update_id":100,"message":{"message_id":1,"chat":{"id":777},"from":{"id":777,"username":"u"},"text":"/old"}}]}"#.to_string())
+                } else if first_line.contains("/getUpdates") {
+                    poll_step += 1;
+                    match poll_step {
+                        1 => {
+                            // 101: wrong chat; 102: edited_message ignored; 103: matches allowed chat & /Status@bot
+                            ("200 OK", r#"{"ok":true,"result":[
+                                {"update_id":101,"message":{"message_id":2,"chat":{"id":999},"from":{"id":999},"text":"/status"}},
+                                {"update_id":102,"edited_message":{"message_id":3,"chat":{"id":777},"from":{"id":777},"text":"/status edited"}},
+                                {"update_id":103,"message":{"message_id":4,"chat":{"id":777,"type":"private"},"from":{"id":777,"username":"mukti_tg","first_name":"Mukti"},"text":"/Status@testbot  ok"}}
+                            ]}"#.to_string())
+                        }
+                        2 => ("200 OK", r#"{"ok":true,"result":[]}"#.to_string()),
+                        3 => ("500 Internal Server Error", r#"{"ok":false,"description":"upstream glitch"}"#.to_string()),
+                        _ => {
+                            std::thread::sleep(Duration::from_millis(80));
+                            ("200 OK", r#"{"ok":true,"result":[]}"#.to_string())
+                        }
+                    }
+                } else if first_line.contains("/sendMessage") {
+                    ("200 OK", r#"{"ok":true,"result":{"message_id":500}}"#.to_string())
+                } else {
+                    ("404 Not Found", r#"{"ok":false}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let secret_store = crate::secrets::FlowSecretStore::open_at(&secret_path);
+        secret_store
+            .set_workflow_secret("wf_tg_poll_test", "telegram_bot_token", "321321:POLL_TOK_XYZ")
+            .unwrap();
+
+        let mut wf = WorkflowDocument::new_empty("Telegram Poll Test");
+        wf.id = "wf_tg_poll_test".into();
+        wf.variables.insert(
+            "telegram_bot_token".into(),
+            WorkflowVariable {
+                value: serde_json::json!(""),
+                secret: true,
+                description: "bot".into(),
+            },
+        );
+        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
+        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        n1.params.insert("command_filter".into(), serde_json::json!("/status,/ping"));
+        n1.params.insert("allowed_chat_ids".into(), serde_json::json!("777"));
+
+        let mut n2 = reg.instantiate("file.write", "n2".into()).unwrap();
+        n2.params.insert("path".into(), serde_json::json!(marker_path.to_string_lossy().to_string()));
+        n2.params.insert("content".into(), serde_json::json!(""));
+
+        let mut n3 = reg.instantiate("telegram.send_message", "n3".into()).unwrap();
+        n3.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        n3.params.insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
+        n3.params.insert("text".into(), serde_json::json!("cmd={{n1.command}} args={{n1.args}}"));
+
+        wf.nodes = vec![n1, n2, n3];
+        wf.connections = vec![
+            Connection { id: "c1".into(), from_node: "n1".into(), from_port: "args".into(), to_node: "n2".into(), to_port: "content".into() },
+            Connection { id: "c2".into(), from_node: "n1".into(), from_port: "trigger".into(), to_node: "n3".into(), to_port: "in".into() },
+        ];
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let mut mgr = TriggerManager::start_with_stores(
+            reg,
+            Some(rt),
+            artifacts,
+            2,
+            secret_path,
+            offset_path.clone(),
+            Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            }),
+        )
+        .expect("start trigger manager");
+
+        mgr.set_telegram_enabled(true);
+        mgr.sync_workflows(&[wf]);
+
+        let fired = ev_rx.recv_timeout(Duration::from_secs(8));
+        assert!(fired.is_ok(), "Telegram trigger did not fire within 8s");
+        let fire_ev = fired.unwrap();
+        assert_eq!(fire_ev.trigger_type, "trigger.telegram_message");
+        assert!(fire_ev.run_result.as_ref().is_some_and(|r| r.is_ok()), "run_result={:?}", fire_ev.run_result);
+        assert_eq!(fs::read_to_string(&marker_path).unwrap_or_default(), "ok");
+
+        std::thread::sleep(Duration::from_millis(350));
+        let st = mgr.telegram_status();
+        assert!(st.enabled);
+        assert_eq!(st.active_pollers, 1);
+
+        stop_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+        mgr.shutdown();
+        let _ = srv_handle.join();
+
+        let off_store = crate::secrets::TelegramOffsetStore::open_at(&offset_path);
+        let token_hash = crate::secrets::hash_token("321321:POLL_TOK_XYZ");
+        assert_eq!(off_store.get(&token_hash), Some(104));
+
+        let reqs = seen_requests.lock().unwrap().clone();
+        assert!(reqs.iter().any(|r| r.contains("offset=104")), "expected offset=104 poll, got {reqs:?}");
+        assert!(reqs.iter().any(|r| r.contains("/sendMessage")), "expected sendMessage, got {reqs:?}");
+
+        if let Some(prev) = prev_env {
+            std::env::set_var("BANYUX_FLOW_TELEGRAM_API_BASE", prev);
+        } else {
+            std::env::remove_var("BANYUX_FLOW_TELEGRAM_API_BASE");
+        }
     }
 }

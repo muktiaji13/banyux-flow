@@ -14,11 +14,14 @@ use flow_compiler::compile_workflow;
 use flow_core::config::{default_config_path, default_data_dir, FlowAppConfig};
 use flow_core::plugins::discover_plugins_in_dir;
 use flow_core::registry::NodeRegistry;
-use flow_core::schema::WorkflowDocument;
+use flow_core::schema::{missing_required_secrets, WorkflowDocument};
 use flow_core::templates::all_example_workflows;
 use flow_core::validator::{validate_workflow, IssueSeverity};
 use flow_runtime::discovery::{discover_mukutistsh, install_mukutistsh_via_cargo, RuntimeStatus};
-use flow_runtime::runner::{run_workflow_blocking, write_compiled_mkti_artifact, ExecutionMode};
+use flow_runtime::runner::{
+    run_workflow_blocking_with_secrets, write_compiled_mkti_artifact, ExecutionMode,
+};
+use flow_runtime::secrets::{inject_secrets_into_doc, FlowSecretStore};
 use flow_runtime::store::FlowSqliteStore;
 use flow_runtime::triggers::TriggerManager;
 use flow_ui::window::FlowMainWindow;
@@ -308,12 +311,27 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     };
 
-    let rec = match run_workflow_blocking(
+    let secret_store = FlowSecretStore::open_default();
+    let stored_vars = secret_store.secrets_for_workflow(&doc.id);
+    let missing = missing_required_secrets(&doc, &stored_vars);
+    if !missing.is_empty() {
+        for req in &missing {
+            eprintln!(
+                "Error: Workflow `{}` is missing required secret token `{}` ({}). Open BANYUX Flow GUI to configure tokens before running.",
+                doc.name, req.var_name, req.description
+            );
+        }
+        return ExitCode::from(1);
+    }
+
+    let (_, secrets_for_log) = inject_secrets_into_doc(&doc, &secret_store);
+    let rec = match run_workflow_blocking_with_secrets(
         &doc,
         &reg,
         &rt_info,
         Path::new(&cfg.artifacts_dir),
         ExecutionMode::Manual,
+        Some(&secret_store),
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -326,7 +344,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         println!("{line}");
     }
     if let Ok(store) = FlowSqliteStore::open_default() {
-        let _ = store.record_execution_run(&rec, &doc.secret_values(), 200);
+        let _ = store.record_execution_run(&rec, &secrets_for_log, 200);
     }
     println!(
         "Result: {} ({} ms)",
@@ -358,15 +376,33 @@ fn cmd_watch_triggers(args: &[String]) -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(&cfg.library_dir));
 
+    let secret_store = FlowSecretStore::open_default();
     let mut active_wfs = Vec::new();
     if let Ok(rd) = fs::read_dir(&scan_dir) {
         for ent in rd.flatten() {
             let p = ent.path();
             if p.extension().and_then(|e| e.to_str()) == Some("flow") {
                 if let Ok(doc) = WorkflowDocument::load_from_path(&p) {
-                    if doc.enabled && doc.settings.allow_background_execution {
-                        active_wfs.push(doc);
+                    if !doc.enabled {
+                        continue;
                     }
+                    if !doc.settings.allow_background_execution {
+                        println!(
+                            "[SKIP] {} ({}) skipped in watch-triggers: settings.allow_background_execution is false (enable it in Tokens / Workflow Settings)",
+                            doc.name,
+                            p.display()
+                        );
+                        continue;
+                    }
+                    let stored = secret_store.secrets_for_workflow(&doc.id);
+                    let missing = missing_required_secrets(&doc, &stored);
+                    for req in &missing {
+                        eprintln!(
+                            "[WARN] Workflow `{}` missing secret `{}` ({}) - configure token in BANYUX Flow UI",
+                            doc.name, req.var_name, req.description
+                        );
+                    }
+                    active_wfs.push(doc);
                 }
             }
         }
@@ -402,6 +438,7 @@ fn cmd_watch_triggers(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    mgr.set_telegram_enabled(true);
     mgr.sync_workflows(&active_wfs);
 
     while !stop.load(Ordering::Relaxed) {
