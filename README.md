@@ -60,7 +60,7 @@ Visual Workflow Editor (Rust + GTK4 FlowCanvas)
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `crates/flow-core` | Versioned `.flow` schema (`v1`) & migration, 79 built-in node specs across 9 categories, external JSON-stdio plugin manifest loader, static DAG/type validator, undo/redo stack, TOML config, and 5 working example templates |
+| `crates/flow-core` | Versioned `.flow` schema (`v1`) & migration, 100 built-in node specs across 10 categories (9 built-in + `Plugins`), external JSON-stdio plugin manifest loader, static DAG/type validator, undo/redo stack, TOML config, and 9 built-in example workflows (`5` exported in `examples/`) |
 | `crates/flow-compiler` | Topological + branch-aware `.flow -> .mkti` compiler generating `@python`, `@sh`, `@node`, `@sql`, and `@rust` blocks plus direct `mukutistsh` utility invocations (`compress`, `extract`, `hash`, `image resize`, `file analyze`, `system info`) |
 | `crates/flow-runtime` | MukutistSh discovery & user-local installer, non-blocking process-group runner (`setpgid`), live telemetry parser, breakpoint/step debug controller, SQLite WAL history (`flow.db`), and zero-polling Linux `inotify` + `eventfd` trigger manager |
 | `crates/flow-ui` | Native GTK4 BANYUX Dark Slate interface: custom single-widget Cairo `FlowCanvas` with Bezier wires & Minimap, dynamic `NodeInspector`, `ExecutionDebuggerPanel`, Runtime Setup Wizard, and Workflow Library dialog |
@@ -136,7 +136,7 @@ banyux-flow watch-triggers               # Optional foreground trigger watcher (
 | :--- | :--- | :--- |
 | Native GTK4 Dark Slate UI + Custom `FlowCanvas` (pan, zoom, grid, snap, Bezier wires, multi-select, groups, minimap, DnD) | **Implemented & Tested** | Single custom Cairo `DrawingArea` widget + headless Xvfb UI test |
 | Versioned `.flow` JSON format (`v1`), schema migration, & layout/semantic separation | **Implemented & Tested** | Moving/panning/grouping leaves semantic SHA-256 & compiled `.mkti` identical |
-| 79 Built-in Nodes across all 9 Categories (`Triggers`, `Files`, `Logic`, `Data`, `Scripts`, `Desktop`, `System`, `Notifications`, `Plugins`) | **Implemented & Tested** | Modular catalog in `crates/flow-core/src/nodes/` |
+| 100 Built-in Nodes across 9 Built-in Categories (`Triggers`, `Files`, `Logic`, `Data`, `Scripts`, `Desktop`, `System`, `Notifications`, `Telegram`) + `Plugins` | **Implemented & Tested** | Modular catalog in `crates/flow-core/src/nodes/` |
 | MukutistSh Primary Runtime Integration (`.flow -> .mkti` compiler, `mukutistsh check`, `mukutistsh run`, polyglot `@python`/`@sh`/`@node`/`@sql`/`@rust`) | **Implemented & Tested** | Verified end-to-end against real `mukutistsh 0.1.0` |
 | Interactive Workflow Debugger (live status pills, breakpoints, step next, pause, resume, stop, node I/O & variable inspector, secret redaction) | **Implemented & Tested** | Controlled via `0700` `BANYUX_FLOW_DEBUG_DIR` protocol |
 | SQLite WAL Execution History & Workflow Metadata (`flow.db`) | **Implemented & Tested** | Automatic secret redaction & bounded retention |
@@ -151,6 +151,7 @@ banyux-flow watch-triggers               # Optional foreground trigger watcher (
 
 ## Documentation Index
 
+- [Complete `.flow` Schema, 100 Built-in Nodes & Port ID Reference](docs/FLOW_AND_NODES_GUIDE.md)
 - [Reference Analysis (`n8n`, `Node-RED`, `Power Automate`, `Blender Geometry Nodes`)](docs/REFERENCE_ANALYSIS.md)
 - [MukutistSh Source Audit & Integration Contract (`BANYUX-FLOW-MKTI/1.0`)](docs/MUKUTISTSH_AUDIT_AND_CONTRACT.md)
 - [System Architecture](docs/ARCHITECTURE.md)

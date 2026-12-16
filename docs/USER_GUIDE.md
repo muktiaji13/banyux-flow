@@ -4,14 +4,14 @@
 
 Every BANYUX Flow automation is stored as a versioned `.flow` JSON document (`schema_version = 1`) and executed by compiling the graph into a polyglot MukutistSh `.mkti` script:
 
-1. **Trigger Nodes** initiate a workflow (`Manual Run`, `Schedule`, `Timer`, `File Created`, `File Modified`, `File Deleted`, `Directory Watch`, `Keyboard Shortcut`, `Application Launch`, `System Event`).
-2. **Action, Logic, Data, & Script Nodes** transform typed inputs (`Trigger`, `String`, `Number`, `Boolean`, `Array`, `Object`, `FileRef`, `BinaryRef`, `Any`) and emit outputs through color-coded ports.
+1. **Trigger Nodes** initiate a workflow (`Manual Run`, `Schedule`, `Timer`, `File Created`, `File Modified`, `File Deleted`, `Directory Watch`, `Keyboard Shortcut`, `Application Launch`, `System Event`, `Telegram Bot Message`).
+2. **Action, Logic, Data, & Script Nodes** transform typed inputs (`Trigger`, `String`, `Number`, `Boolean`, `Array`, `Object`, `FileRef`, `BinaryRef`, `Any`) and emit outputs through color-coded ports. See [FLOW_AND_NODES_GUIDE.md](./FLOW_AND_NODES_GUIDE.md) for the exact port IDs of all 100 built-in nodes.
 3. **Error Ports & Retry** allow any node to either automatically retry (`0..10` times), continue on error, or route failures directly through an `error` port.
 4. **Canvas Presentation Separation:** Moving nodes, zooming, panning, or grouping nodes only updates `layout` metadata and never alters execution behavior.
 
 ## 2. Building a Workflow on the Canvas
 
-- **Add Nodes:** Search or filter the left **Node Library** across all 9 categories, then either click `+` or drag-and-drop any node card directly onto the center canvas.
+- **Add Nodes:** Search or filter the left **Node Library** across all categories (`Triggers`, `Files`, `Logic`, `Data`, `Scripts`, `Desktop`, `System`, `Notifications`, `Telegram`, `Plugins`), then either click `+` or drag-and-drop any node card directly onto the center canvas.
 - **Connect Ports:** Drag from an output socket (right side of a card) to a compatible input socket (left side of another card). Dragging an already-connected input socket detaches and reconnects the wire.
 - **Pan & Zoom:** Drag with the middle mouse button (or hold `Space` + left-drag) to pan. Hold `Ctrl` + mouse wheel (or click `-` / `100%` / `+` in the toolbar) to zoom between `25%` and `250%`.
 - **Multi-Select & Grouping:** Drag an empty canvas area to rubber-band select multiple nodes, or `Shift+Click` nodes. Press `Ctrl+G` (or right-click -> *Group Selected Nodes*) to wrap selected nodes in a titled stage frame.
