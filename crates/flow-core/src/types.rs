@@ -275,12 +275,7 @@ impl ParamSpec {
         }
     }
 
-    pub fn secret_required(
-        key: &str,
-        label: &str,
-        default_str: &str,
-        desc: &str,
-    ) -> Self {
+    pub fn secret_required(key: &str, label: &str, default_str: &str, desc: &str) -> Self {
         Self {
             key: key.into(),
             label: label.into(),

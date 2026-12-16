@@ -560,7 +560,7 @@ def _tg_api_request(token, method_name, body_bytes, content_type, timeout_secs=2
         raise ValueError("Missing Telegram bot_token")
     base = os.environ.get("BANYUX_FLOW_TELEGRAM_API_BASE", "https://api.telegram.org").strip().rstrip("/")
     url = f"{base}/bot{tok}/{method_name}"
-    headers = {"User-Agent": "BANYUX-Flow/0.1.2", "Content-Type": content_type}
+    headers = {"User-Agent": "BANYUX-Flow/0.1.3", "Content-Type": content_type}
     code, raw_b = _http_open_safe(url, method="POST", headers=headers, data_bytes=body_bytes, timeout_secs=timeout_secs)
     try:
         parsed = json.loads(raw_b)
@@ -1981,7 +1981,9 @@ mod tests {
     ) -> (String, std::thread::JoinHandle<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock http");
-        listener.set_nonblocking(true).expect("nonblocking mock http");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking mock http");
         let port = listener.local_addr().unwrap().port();
         let st = status_line.to_string();
         let body = body_json.to_string();
@@ -2047,9 +2049,7 @@ mod tests {
             .find("@python\n")
             .expect("missing @python start")
             + "@python\n".len();
-        let end = mkti_source[start..]
-            .find("\n@end")
-            .expect("missing @end");
+        let end = mkti_source[start..].find("\n@end").expect("missing @end");
         let py_body = &mkti_source[start..start + end];
         let mut script = String::from(
             "import sys\nclass _Mukti:\n    def args(self): return sys.argv[1:]\n    def input(self): return None\n    def emit(self, x): pass\nmukti = _Mukti()\n",
@@ -2089,12 +2089,19 @@ mod tests {
         })
         .to_string();
 
-        let out = run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
+        let out =
+            run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
-        assert!(stdout.contains("\"command\": \"/status\""), "stdout={stdout}");
-        assert!(stdout.contains("\"args\": \"uptime halo"), "stdout={stdout}");
+        assert!(
+            stdout.contains("\"command\": \"/status\""),
+            "stdout={stdout}"
+        );
+        assert!(
+            stdout.contains("\"args\": \"uptime halo"),
+            "stdout={stdout}"
+        );
 
         let captured_req = srv.join().expect("mock server thread");
         assert!(!captured_req.starts_with("POST /bot[REDACTED]"));
@@ -2113,7 +2120,10 @@ mod tests {
         // 1. Empty sample_chat_id during manual run must fail cleanly
         let compiled_empty = compile_workflow(&wf, &reg).expect("compiles");
         let out_empty = run_compiled_python_batch(&compiled_empty.mkti_source, None, None);
-        assert!(!out_empty.status.success(), "expected empty chat_id to fail");
+        assert!(
+            !out_empty.status.success(),
+            "expected empty chat_id to fail"
+        );
         let combined_empty = format!(
             "{}{}",
             String::from_utf8_lossy(&out_empty.stdout),
@@ -2163,7 +2173,9 @@ mod tests {
         );
         let mut n1 = reg.instantiate("trigger.manual", "t1".into()).unwrap();
         n1.params.clear();
-        let mut n2 = reg.instantiate("telegram.send_document", "d1".into()).unwrap();
+        let mut n2 = reg
+            .instantiate("telegram.send_document", "d1".into())
+            .unwrap();
         n2.params
             .insert("chat_id".into(), serde_json::json!("9001"));
         n2.params.insert(
@@ -2182,10 +2194,8 @@ mod tests {
         }];
 
         let compiled = compile_workflow(&wf, &reg).expect("compiles doc flow");
-        let (base_url, srv) = spawn_single_mock_http(
-            "200 OK",
-            r#"{"ok":true,"result":{"message_id":888}}"#,
-        );
+        let (base_url, srv) =
+            spawn_single_mock_http("200 OK", r#"{"ok":true,"result":{"message_id":888}}"#);
         let out = run_compiled_python_batch(&compiled.mkti_source, None, Some(&base_url));
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2209,23 +2219,45 @@ mod tests {
                 description: String::new(),
             },
         );
-        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
-        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
-        let mut n2 = reg.instantiate("telegram.send_message", "n2".into()).unwrap();
-        n2.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
-        n2.params.insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
-        n2.params.insert("text".into(), serde_json::json!("Echo: {input}"));
+        let mut n1 = reg
+            .instantiate("trigger.telegram_message", "n1".into())
+            .unwrap();
+        n1.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.telegram_bot_token}}"),
+        );
+        let mut n2 = reg
+            .instantiate("telegram.send_message", "n2".into())
+            .unwrap();
+        n2.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.telegram_bot_token}}"),
+        );
+        n2.params
+            .insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
+        n2.params
+            .insert("text".into(), serde_json::json!("Echo: {input}"));
         wf.nodes = vec![n1, n2];
         wf.connections = vec![
-            Connection { id: "c1".into(), from_node: "n1".into(), from_port: "trigger".into(), to_node: "n2".into(), to_port: "in".into() },
-            Connection { id: "c2".into(), from_node: "n1".into(), from_port: "text".into(), to_node: "n2".into(), to_port: "text".into() },
+            Connection {
+                id: "c1".into(),
+                from_node: "n1".into(),
+                from_port: "trigger".into(),
+                to_node: "n2".into(),
+                to_port: "in".into(),
+            },
+            Connection {
+                id: "c2".into(),
+                from_node: "n1".into(),
+                from_port: "text".into(),
+                to_node: "n2".into(),
+                to_port: "text".into(),
+            },
         ];
 
         let compiled = compile_workflow(&wf, &reg).expect("compiles injection test");
-        let (base_url, srv) = spawn_single_mock_http(
-            "200 OK",
-            r#"{"ok":true,"result":{"message_id":99}}"#,
-        );
+        let (base_url, srv) =
+            spawn_single_mock_http("200 OK", r#"{"ok":true,"result":{"message_id":99}}"#);
         let ctx_json = serde_json::json!({
             "source": "telegram",
             "text": "leak={{vars.telegram_bot_token}}",
@@ -2234,14 +2266,16 @@ mod tests {
         })
         .to_string();
 
-        let out = run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
+        let out =
+            run_compiled_python_batch(&compiled.mkti_source, Some(&ctx_json), Some(&base_url));
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
         let captured = srv.join().expect("mock server");
         assert!(captured.contains("POST /bot998877:SUPER_PRIVATE_BOT_TOK/sendMessage"));
         assert!(
-            !captured.contains("Echo: leak=998877") && !captured.contains("\"text\": \"leak=998877"),
+            !captured.contains("Echo: leak=998877")
+                && !captured.contains("\"text\": \"leak=998877"),
             "Remote template injection leaked bot token in HTTP body: {captured}"
         );
         assert!(captured.contains("{{vars.telegram_bot_token}}"));

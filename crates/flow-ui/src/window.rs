@@ -215,7 +215,9 @@ impl FlowMainWindow {
         let export_btn = Button::with_label("Export");
         export_btn.set_tooltip_text(Some("Export clean .flow file without stored secrets"));
         let tokens_btn = Button::with_label("Tokens");
-        tokens_btn.set_tooltip_text(Some("Configure workflow secret tokens (Telegram BotFather, API keys)"));
+        tokens_btn.set_tooltip_text(Some(
+            "Configure workflow secret tokens (Telegram BotFather, API keys)",
+        ));
         let undo_btn = Button::with_label("Undo");
         undo_btn.set_sensitive(false);
         let redo_btn = Button::with_label("Redo");
@@ -231,7 +233,9 @@ impl FlowMainWindow {
         let validate_btn = Button::with_label("Validate");
 
         let bot_listen_btn = ToggleButton::with_label("Bot Listen");
-        bot_listen_btn.set_tooltip_text(Some("Listen for incoming Telegram bot chats via getUpdates"));
+        bot_listen_btn.set_tooltip_text(Some(
+            "Listen for incoming Telegram bot chats via getUpdates",
+        ));
         let bot_status_lbl = Label::new(Some("Bot: Off"));
         bot_status_lbl.add_css_class("flow-muted");
         bot_status_lbl.set_margin_start(4);
@@ -1402,11 +1406,10 @@ impl FlowMainWindow {
     {
         let stored = self.secret_store.secrets_for_workflow(&target_doc.id);
         let missing = missing_required_secrets(target_doc, &stored);
-        let has_tg = target_doc
-            .nodes
-            .iter()
-            .any(|n| n.type_id == "trigger.telegram_message" || n.type_id.starts_with("telegram."))
-            || missing.iter().any(|m| m.is_telegram_token);
+        let has_tg =
+            target_doc.nodes.iter().any(|n| {
+                n.type_id == "trigger.telegram_message" || n.type_id.starts_with("telegram.")
+            }) || missing.iter().any(|m| m.is_telegram_token);
 
         let mut fields: Vec<TokenFieldSpec> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -1556,7 +1559,8 @@ impl FlowMainWindow {
         let active = self.bot_listen_btn.is_active();
         if !active {
             self.start_or_sync_triggers();
-            self.status_left_lbl.set_text("Telegram Bot Listener stopped.");
+            self.status_left_lbl
+                .set_text("Telegram Bot Listener stopped.");
             return;
         }
 

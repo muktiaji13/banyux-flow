@@ -395,9 +395,7 @@ pub fn missing_required_secrets(
         if !(var.secret || is_likely_secret_key(name)) {
             continue;
         }
-        let stored_ok = stored_vars
-            .get(name)
-            .is_some_and(|s| !s.trim().is_empty());
+        let stored_ok = stored_vars.get(name).is_some_and(|s| !s.trim().is_empty());
         let inline_ok = value_is_non_empty_literal(&var.value);
         if !stored_ok && !inline_ok {
             let upper = name.to_ascii_uppercase();
@@ -446,12 +444,14 @@ pub fn missing_required_secrets(
                 .get(&var_name)
                 .is_some_and(|v| value_is_non_empty_literal(&v.value));
             if !stored_ok && !inline_ok {
-                let entry = map.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
-                    var_name,
-                    description: "Telegram Bot Token dari @BotFather".to_string(),
-                    is_telegram_token: true,
-                    node_ids: Vec::new(),
-                });
+                let entry = map
+                    .entry(var_name.clone())
+                    .or_insert_with(|| MissingSecretReq {
+                        var_name,
+                        description: "Telegram Bot Token dari @BotFather".to_string(),
+                        is_telegram_token: true,
+                        node_ids: Vec::new(),
+                    });
                 entry.is_telegram_token = true;
                 if !entry.node_ids.contains(&node.id) {
                     entry.node_ids.push(node.id.clone());
@@ -467,12 +467,14 @@ pub fn missing_required_secrets(
                 .get(&var_name)
                 .is_some_and(|v| value_is_non_empty_literal(&v.value));
             if !stored_ok && !inline_ok {
-                let entry = map.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
-                    var_name,
-                    description: "Telegram Bot Token dari @BotFather".to_string(),
-                    is_telegram_token: true,
-                    node_ids: Vec::new(),
-                });
+                let entry = map
+                    .entry(var_name.clone())
+                    .or_insert_with(|| MissingSecretReq {
+                        var_name,
+                        description: "Telegram Bot Token dari @BotFather".to_string(),
+                        is_telegram_token: true,
+                        node_ids: Vec::new(),
+                    });
                 entry.is_telegram_token = true;
                 if !entry.node_ids.contains(&node.id) {
                     entry.node_ids.push(node.id.clone());

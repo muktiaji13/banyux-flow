@@ -501,11 +501,17 @@ mod tests {
         assert_eq!(mode, 0o600);
 
         assert_eq!(
-            store.secrets_for_workflow("wf_a").get("telegram_bot_token").map(String::as_str),
+            store
+                .secrets_for_workflow("wf_a")
+                .get("telegram_bot_token")
+                .map(String::as_str),
             Some("111:TOKEN_A")
         );
         assert_eq!(
-            store.secrets_for_workflow("wf_b").get("telegram_bot_token").map(String::as_str),
+            store
+                .secrets_for_workflow("wf_b")
+                .get("telegram_bot_token")
+                .map(String::as_str),
             Some("222:TOKEN_B")
         );
 
@@ -514,7 +520,10 @@ mod tests {
         wf_a.id = "wf_a".into();
         let (injected, secrets_list) = crate::secrets::inject_secrets_into_doc(&wf_a, &store);
         // Original wf_a remains clean/unmutated
-        assert_eq!(wf_a.variables["telegram_bot_token"].value, serde_json::json!(""));
+        assert_eq!(
+            wf_a.variables["telegram_bot_token"].value,
+            serde_json::json!("")
+        );
         assert_eq!(
             injected.variables["telegram_bot_token"].value,
             serde_json::json!("111:TOKEN_A")
@@ -577,7 +586,9 @@ mod tests {
                 let first_line = req.lines().next().unwrap_or("").to_string();
                 seen_cl.lock().unwrap().push(first_line.clone());
 
-                let (status, body) = if first_line.contains("/getUpdates") && first_line.contains("offset=-1") {
+                let (status, body) = if first_line.contains("/getUpdates")
+                    && first_line.contains("offset=-1")
+                {
                     // Historical pre-startup message 100 MUST be skipped
                     ("200 OK", r#"{"ok":true,"result":[{"update_id":100,"message":{"message_id":1,"chat":{"id":777},"from":{"id":777,"username":"u"},"text":"/old"}}]}"#.to_string())
                 } else if first_line.contains("/getUpdates") {
@@ -592,14 +603,20 @@ mod tests {
                             ]}"#.to_string())
                         }
                         2 => ("200 OK", r#"{"ok":true,"result":[]}"#.to_string()),
-                        3 => ("500 Internal Server Error", r#"{"ok":false,"description":"upstream glitch"}"#.to_string()),
+                        3 => (
+                            "500 Internal Server Error",
+                            r#"{"ok":false,"description":"upstream glitch"}"#.to_string(),
+                        ),
                         _ => {
                             std::thread::sleep(Duration::from_millis(80));
                             ("200 OK", r#"{"ok":true,"result":[]}"#.to_string())
                         }
                     }
                 } else if first_line.contains("/sendMessage") {
-                    ("200 OK", r#"{"ok":true,"result":{"message_id":500}}"#.to_string())
+                    (
+                        "200 OK",
+                        r#"{"ok":true,"result":{"message_id":500}}"#.to_string(),
+                    )
                 } else {
                     ("404 Not Found", r#"{"ok":false}"#.to_string())
                 };
@@ -613,7 +630,11 @@ mod tests {
 
         let secret_store = crate::secrets::FlowSecretStore::open_at(&secret_path);
         secret_store
-            .set_workflow_secret("wf_tg_poll_test", "telegram_bot_token", "321321:POLL_TOK_XYZ")
+            .set_workflow_secret(
+                "wf_tg_poll_test",
+                "telegram_bot_token",
+                "321321:POLL_TOK_XYZ",
+            )
             .unwrap();
 
         let mut wf = WorkflowDocument::new_empty("Telegram Poll Test");
@@ -626,24 +647,55 @@ mod tests {
                 description: "bot".into(),
             },
         );
-        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
-        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
-        n1.params.insert("command_filter".into(), serde_json::json!("/status,/ping"));
-        n1.params.insert("allowed_chat_ids".into(), serde_json::json!("777"));
+        let mut n1 = reg
+            .instantiate("trigger.telegram_message", "n1".into())
+            .unwrap();
+        n1.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.telegram_bot_token}}"),
+        );
+        n1.params
+            .insert("command_filter".into(), serde_json::json!("/status,/ping"));
+        n1.params
+            .insert("allowed_chat_ids".into(), serde_json::json!("777"));
 
         let mut n2 = reg.instantiate("file.write", "n2".into()).unwrap();
-        n2.params.insert("path".into(), serde_json::json!(marker_path.to_string_lossy().to_string()));
+        n2.params.insert(
+            "path".into(),
+            serde_json::json!(marker_path.to_string_lossy().to_string()),
+        );
         n2.params.insert("content".into(), serde_json::json!(""));
 
-        let mut n3 = reg.instantiate("telegram.send_message", "n3".into()).unwrap();
-        n3.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
-        n3.params.insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
-        n3.params.insert("text".into(), serde_json::json!("cmd={{n1.command}} args={{n1.args}}"));
+        let mut n3 = reg
+            .instantiate("telegram.send_message", "n3".into())
+            .unwrap();
+        n3.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.telegram_bot_token}}"),
+        );
+        n3.params
+            .insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
+        n3.params.insert(
+            "text".into(),
+            serde_json::json!("cmd={{n1.command}} args={{n1.args}}"),
+        );
 
         wf.nodes = vec![n1, n2, n3];
         wf.connections = vec![
-            Connection { id: "c1".into(), from_node: "n1".into(), from_port: "args".into(), to_node: "n2".into(), to_port: "content".into() },
-            Connection { id: "c2".into(), from_node: "n1".into(), from_port: "trigger".into(), to_node: "n3".into(), to_port: "in".into() },
+            Connection {
+                id: "c1".into(),
+                from_node: "n1".into(),
+                from_port: "args".into(),
+                to_node: "n2".into(),
+                to_port: "content".into(),
+            },
+            Connection {
+                id: "c2".into(),
+                from_node: "n1".into(),
+                from_port: "trigger".into(),
+                to_node: "n3".into(),
+                to_port: "in".into(),
+            },
         ];
 
         let (ev_tx, ev_rx) = mpsc::channel();
@@ -667,7 +719,11 @@ mod tests {
         assert!(fired.is_ok(), "Telegram trigger did not fire within 8s");
         let fire_ev = fired.unwrap();
         assert_eq!(fire_ev.trigger_type, "trigger.telegram_message");
-        assert!(fire_ev.run_result.as_ref().is_some_and(|r| r.is_ok()), "run_result={:?}", fire_ev.run_result);
+        assert!(
+            fire_ev.run_result.as_ref().is_some_and(|r| r.is_ok()),
+            "run_result={:?}",
+            fire_ev.run_result
+        );
         assert_eq!(fs::read_to_string(&marker_path).unwrap_or_default(), "ok");
 
         std::thread::sleep(Duration::from_millis(350));
@@ -684,8 +740,14 @@ mod tests {
         assert_eq!(off_store.get(&token_hash), Some(104));
 
         let reqs = seen_requests.lock().unwrap().clone();
-        assert!(reqs.iter().any(|r| r.contains("offset=104")), "expected offset=104 poll, got {reqs:?}");
-        assert!(reqs.iter().any(|r| r.contains("/sendMessage")), "expected sendMessage, got {reqs:?}");
+        assert!(
+            reqs.iter().any(|r| r.contains("offset=104")),
+            "expected offset=104 poll, got {reqs:?}"
+        );
+        assert!(
+            reqs.iter().any(|r| r.contains("/sendMessage")),
+            "expected sendMessage, got {reqs:?}"
+        );
 
         if let Some(prev) = prev_env {
             std::env::set_var("BANYUX_FLOW_TELEGRAM_API_BASE", prev);
@@ -772,11 +834,20 @@ mod tests {
                 description: String::new(),
             },
         );
-        let mut n1 = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
-        n1.params.insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+        let mut n1 = reg
+            .instantiate("trigger.telegram_message", "n1".into())
+            .unwrap();
+        n1.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.telegram_bot_token}}"),
+        );
         let mut n2 = reg.instantiate("file.write", "n2".into()).unwrap();
-        n2.params.insert("path".into(), serde_json::json!(marker_path.to_string_lossy().to_string()));
-        n2.params.insert("content".into(), serde_json::json!("{{n1.args}}\n"));
+        n2.params.insert(
+            "path".into(),
+            serde_json::json!(marker_path.to_string_lossy().to_string()),
+        );
+        n2.params
+            .insert("content".into(), serde_json::json!("{{n1.args}}\n"));
         n2.params.insert("append".into(), serde_json::json!(true));
         wf.nodes = vec![n1, n2];
         wf.connections = vec![Connection {
@@ -821,6 +892,9 @@ mod tests {
             std::env::remove_var("BANYUX_FLOW_TELEGRAM_API_BASE");
         }
 
-        assert_eq!(count, 3, "Expected all 3 burst updates to fire without drop");
+        assert_eq!(
+            count, 3,
+            "Expected all 3 burst updates to fire without drop"
+        );
     }
 }

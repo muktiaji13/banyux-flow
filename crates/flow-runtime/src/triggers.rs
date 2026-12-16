@@ -11,7 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flow_core::registry::NodeRegistry;
-use flow_core::schema::{extract_vars_ref, missing_required_secrets, redact_secrets_in_text, WorkflowDocument};
+use flow_core::schema::{
+    extract_vars_ref, missing_required_secrets, redact_secrets_in_text, WorkflowDocument,
+};
 
 use crate::discovery::RuntimeInfo;
 use crate::runner::{run_workflow_blocking_with_secrets, ExecutionMode};
@@ -1066,7 +1068,7 @@ for line in sys.stdin:
         if req_obj.get("limit") is not None:
             q["limit"] = int(req_obj["limit"])
         url = f"{base}/bot{tok}/getUpdates?" + urllib.parse.urlencode(q)
-        req = urllib.request.Request(url, headers={"User-Agent": "BANYUX-Flow/0.1.2"})
+        req = urllib.request.Request(url, headers={"User-Agent": "BANYUX-Flow/0.1.3"})
         to = max(5.0, float(q["timeout"]) + 8.0)
         with urllib.request.urlopen(req, timeout=to) as resp:
             raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
@@ -1207,7 +1209,9 @@ fn telegram_worker_loop(
                         });
                     }
                 } else if !missing_required_secrets(&raw_wf, &stored).is_empty()
-                    || tg_nodes.iter().any(|_| resolve_trigger_bot_token(&inj_wf).is_none())
+                    || tg_nodes
+                        .iter()
+                        .any(|_| resolve_trigger_bot_token(&inj_wf).is_none())
                 {
                     missing_wfs.push(raw_wf.name.clone());
                 }
@@ -1313,7 +1317,8 @@ fn telegram_worker_loop(
                             .and_then(|v| v.as_str())
                             .unwrap_or("Telegram probe error");
                         if let Ok(mut st) = status_out.lock() {
-                            st.last_error = Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
+                            st.last_error =
+                                Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
                         }
                         continue;
                     }
@@ -1329,7 +1334,8 @@ fn telegram_worker_loop(
                         }
                         had_error = true;
                         if let Ok(mut st) = status_out.lock() {
-                            st.last_error = Some(redact_secrets_in_text(&e, std::slice::from_ref(tok)));
+                            st.last_error =
+                                Some(redact_secrets_in_text(&e, std::slice::from_ref(tok)));
                         }
                         break;
                     }
@@ -1461,7 +1467,8 @@ fn telegram_worker_loop(
                         .and_then(|v| v.as_str())
                         .unwrap_or("Telegram getUpdates rejected");
                     if let Ok(mut st) = status_out.lock() {
-                        st.last_error = Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
+                        st.last_error =
+                            Some(redact_secrets_in_text(err, std::slice::from_ref(tok)));
                     }
                 }
                 Err(e) => {

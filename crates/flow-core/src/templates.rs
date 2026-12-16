@@ -550,14 +550,18 @@ pub fn build_telegram_bot_example(reg: &NodeRegistry) -> WorkflowDocument {
     );
 
     let mut n1 = make_node(reg, "trigger.telegram_message", "n1", "On Telegram Chat");
-    n1.params
-        .insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+    n1.params.insert(
+        "bot_token".into(),
+        serde_json::json!("{{vars.telegram_bot_token}}"),
+    );
     n1.params
         .insert("sample_text".into(), serde_json::json!("/status"));
 
     let mut n2 = make_node(reg, "telegram.send_message", "n2", "Reply via Bot");
-    n2.params
-        .insert("bot_token".into(), serde_json::json!("{{vars.telegram_bot_token}}"));
+    n2.params.insert(
+        "bot_token".into(),
+        serde_json::json!("{{vars.telegram_bot_token}}"),
+    );
     n2.params
         .insert("chat_id".into(), serde_json::json!("{{n1.chat_id}}"));
     n2.params.insert(

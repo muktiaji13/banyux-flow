@@ -279,9 +279,13 @@ mod tests {
 
         // Second workflow using custom variable reference synthesizes MissingSecretReq when empty
         let mut custom_wf = WorkflowDocument::new_empty("Custom Bot");
-        let mut n = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
-        n.params
-            .insert("bot_token".into(), serde_json::json!("{{vars.custom_bot_tok}}"));
+        let mut n = reg
+            .instantiate("trigger.telegram_message", "n1".into())
+            .unwrap();
+        n.params.insert(
+            "bot_token".into(),
+            serde_json::json!("{{vars.custom_bot_tok}}"),
+        );
         custom_wf.nodes.push(n);
         let missing_custom = crate::schema::missing_required_secrets(&custom_wf, &filled_store);
         assert_eq!(missing_custom.len(), 1);
@@ -296,9 +300,15 @@ mod tests {
             .params
             .insert("bot_token".into(), serde_json::json!("123456:SECRET_RAW"));
         let cleaned = crate::schema::strip_export_secrets(&tpl);
-        assert_eq!(cleaned.variables["telegram_bot_token"].value, serde_json::json!(""));
         assert_eq!(
-            cleaned.nodes[0].params.get("bot_token").and_then(|v| v.as_str()),
+            cleaned.variables["telegram_bot_token"].value,
+            serde_json::json!("")
+        );
+        assert_eq!(
+            cleaned.nodes[0]
+                .params
+                .get("bot_token")
+                .and_then(|v| v.as_str()),
             Some("{{vars.telegram_bot_token}}")
         );
         assert_eq!(cleaned.nodes[1].params["bot_token"], serde_json::json!(""));
@@ -312,19 +322,29 @@ mod tests {
         assert!(!masked.contains("998877:AAHxyz_token"));
         assert!(masked.contains("[REDACTED]"));
 
-        assert_eq!(crate::schema::redact_secrets_in_text("check /bot", &[]), "check /bot");
+        assert_eq!(
+            crate::schema::redact_secrets_in_text("check /bot", &[]),
+            "check /bot"
+        );
         let double_prefix = crate::schema::redact_secrets_in_text(
             "GET /bot/bot12345:SECRET_ABC/getUpdates bot987:BAR robot123:keep",
             &[],
         );
-        assert!(!double_prefix.contains("12345:SECRET_ABC"), "{double_prefix}");
+        assert!(
+            !double_prefix.contains("12345:SECRET_ABC"),
+            "{double_prefix}"
+        );
         assert!(!double_prefix.contains("987:BAR"), "{double_prefix}");
         assert!(double_prefix.contains("robot123:keep"), "{double_prefix}");
 
         // Empty param bot_token with inline variable should satisfy missing_required_secrets.
         let mut inline_wf = WorkflowDocument::new_empty("Inline Var Bot");
-        let mut n_empty = reg.instantiate("trigger.telegram_message", "n1".into()).unwrap();
-        n_empty.params.insert("bot_token".into(), serde_json::json!(""));
+        let mut n_empty = reg
+            .instantiate("trigger.telegram_message", "n1".into())
+            .unwrap();
+        n_empty
+            .params
+            .insert("bot_token".into(), serde_json::json!(""));
         inline_wf.nodes.push(n_empty);
         inline_wf.variables.insert(
             "telegram_bot_token".into(),

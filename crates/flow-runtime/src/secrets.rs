@@ -76,9 +76,7 @@ impl FlowSecretStore {
     }
 
     pub fn secrets_for_workflow(&self, workflow_id: &str) -> BTreeMap<String, String> {
-        self.load_all()
-            .remove(workflow_id)
-            .unwrap_or_default()
+        self.load_all().remove(workflow_id).unwrap_or_default()
     }
 
     pub fn set_workflow_secret(
